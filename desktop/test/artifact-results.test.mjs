@@ -40,6 +40,18 @@ test('known document-producing tools still create artifacts', async () => {
     }, 'generate_presentation')?.format,
     'pptx',
   );
+
+  assert.deepEqual(
+    artifactFromToolResult({
+      url: '/uploads/export/mindmap_demo.html',
+      filename: 'mindmap_demo.html',
+    }, 'make_mindmap'),
+    {
+      url: '/uploads/export/mindmap_demo.html',
+      filename: 'mindmap_demo.html',
+      format: 'html',
+    },
+  );
 });
 
 test('explicit artifact metadata works for future tools', async () => {

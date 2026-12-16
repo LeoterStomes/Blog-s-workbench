@@ -1,5 +1,6 @@
 import { createReadStream, existsSync, statSync } from 'node:fs';
 import { createServer, request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
 import { extname, join, normalize, resolve, sep } from 'node:path';
 
 const MIME_TYPES = {
@@ -23,21 +24,43 @@ const MIME_TYPES = {
   '.woff2': 'font/woff2',
 };
 
-function proxyRequest(req, res, targetPort, pathname) {
-  const headers = { ...req.headers, host: `127.0.0.1:${targetPort}` };
-  const proxy = httpRequest({
-    hostname: '127.0.0.1',
-    port: targetPort,
+function proxyRequest(req, res, target, pathname) {
+  const headers = { ...req.headers, host: target.host };
+  const transport = target.protocol === 'https:' ? httpsRequest : httpRequest;
+  let errorHandled = false;
+  const handleProxyError = error => {
+    if (errorHandled || res.destroyed || res.writableEnded) return;
+    errorHandled = true;
+    if (!res.headersSent) {
+      res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ detail: `Agent Gateway 连接失败：${error.message}` }));
+      return;
+    }
+    // SSE and downloads may fail after headers were forwarded. End the local
+    // response instead of writing a second status line and crashing Electron.
+    res.end();
+  };
+  const proxy = transport({
+    protocol: target.protocol,
+    hostname: target.hostname,
+    port: target.port || (target.protocol === 'https:' ? 443 : 80),
     path: pathname,
     method: req.method,
     headers,
   }, upstream => {
+    if (res.destroyed || res.writableEnded) {
+      upstream.destroy();
+      return;
+    }
     res.writeHead(upstream.statusCode || 502, upstream.headers);
+    upstream.on('error', handleProxyError);
+    upstream.on('aborted', () => handleProxyError(new Error('上游响应已中断')));
     upstream.pipe(res);
   });
-  proxy.on('error', error => {
-    res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
-    res.end(JSON.stringify({ detail: `本地 Agent Gateway 连接失败：${error.message}` }));
+  proxy.on('error', handleProxyError);
+  req.on('aborted', () => proxy.destroy());
+  res.on('close', () => {
+    if (!proxy.destroyed) proxy.destroy();
   });
   req.pipe(proxy);
 }
@@ -52,15 +75,21 @@ function resolveStaticFile(root, pathname) {
   return resolved;
 }
 
-export function startWorkbenchServer({ root, backendPort, port = 4410 }) {
+export function startWorkbenchServer({ root, backendPort, backendUrl, port = 4410 }) {
   if (!existsSync(root)) throw new Error(`前端构建目录不存在：${root}`);
+  const target = backendUrl
+    ? new URL(backendUrl)
+    : new URL(`http://127.0.0.1:${backendPort}`);
+  if (!['http:', 'https:'].includes(target.protocol)) {
+    throw new Error('后端地址仅支持 HTTP 或 HTTPS');
+  }
 
   const server = createServer((req, res) => {
     const url = new URL(req.url || '/', 'http://127.0.0.1');
     const pathname = url.pathname;
 
     if (pathname.startsWith('/api/') || pathname.startsWith('/uploads/')) {
-      proxyRequest(req, res, backendPort, req.url || pathname);
+      proxyRequest(req, res, target, req.url || pathname);
       return;
     }
 

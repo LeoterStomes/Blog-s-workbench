@@ -11,7 +11,7 @@
     "dev": "electron .",
     "test": "node --test test/*.test.mjs",
     "build:frontend": "npm --prefix ../astro-blog run build && node scripts/verify-web-build.mjs",
-    "package:win": "npm run build:frontend && electron-builder --win nsis --x64"
+    "package:win": "node scripts/check-distribution-config.mjs && npm run build:frontend && electron-builder --win nsis --x64"
   },
   "devDependencies": {
     "electron": "43.4.0",
@@ -25,31 +25,16 @@
       "main.mjs",
       "preload.cjs",
       "local-server.mjs",
+      "browser-utils.mjs",
+      "filesystem-utils.mjs",
+      "assets/icon.png",
+      "app-config.json",
       "package.json"
     ],
     "extraResources": [
       {
         "from": "../astro-blog/dist/client",
         "to": "web"
-      },
-      {
-        "from": "../python-backend",
-        "to": "backend",
-        "filter": [
-          "**/*",
-          "!**/__pycache__/**",
-          "!**/*.pyc",
-          "!logs/**",
-          "!.pytest_cache/**"
-        ]
-      },
-      {
-        "from": "../python-backend/.env",
-        "to": "backend/.env"
-      },
-      {
-        "from": "../ffmpeg.exe",
-        "to": "ffmpeg.exe"
       }
     ],
     "directories": {
