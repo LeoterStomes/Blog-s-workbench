@@ -7,7 +7,13 @@ export const TOOL_NAMES: Record<string, string> = {
   recommend_articles: '推荐文章',
   search_web: '联网搜索',
   read_url: '读取网页',
+  web_fetch: '结构化读取网页',
+  news_research: '多源新闻研究',
   get_recent_articles: '最新文章',
+  list_notes: '查找笔记',
+  get_note: '读取笔记',
+  patch_note: '修改笔记',
+  create_article_from_note: '笔记生成博客草稿',
   create_draft: '创建草稿',
   update_article: '编辑文章',
   apply_humanized_article: '应用去 AI 味改写',
@@ -22,6 +28,9 @@ export const TOOL_NAMES: Record<string, string> = {
   generate_presentation: '生成PPT幻灯片',
   generate_weekly_video: '生成周报视频',
   extract_images: '提取网页图片',
+  request_local_file_access: '申请本地文件访问',
+  list_local_files: '浏览本机文件',
+  read_local_file: '读取本机文件',
 
   // MCP 工具
   mcp_markmap__markdown_to_mindmap: '思维导图(MCP)',

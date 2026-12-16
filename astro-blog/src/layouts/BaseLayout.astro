@@ -22,6 +22,8 @@ interface Props {
 }
 
 const { title, description, ogImage, chromeless = false } = Astro.props;
+const pathname = Astro.url.pathname;
+const isWorkbench = pathname.replace(/\/+$/, '') === '/workbench';
 const pageTitle = title ? `${title} - Ray的垃圾站` : 'Ray的垃圾站';
 ---
 
@@ -123,6 +125,6 @@ const pageTitle = title ? `${title} - Ray的垃圾站` : 'Ray的垃圾站';
     <Footer />
     <SearchOverlay client:only="vue" />
     <AIChatWidget client:only="vue" />
-    <BlurControl client:only="vue" />
+    {!isWorkbench && <BlurControl client:only="vue" />}
   </body>
 </html>

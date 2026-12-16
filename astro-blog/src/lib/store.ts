@@ -1,6 +1,7 @@
 import { atom } from 'nanostores';
 import type { UserInfo } from './auth';
 import { getUser, isLoggedIn, getAvatarUrl } from './auth';
+import { notifyAuthChanged } from './authEvents';
 
 export const $isLoggedIn = atom<boolean>(isLoggedIn());
 export const $currentUser = atom<UserInfo | null>(getUser());
@@ -21,6 +22,7 @@ export function login(user: UserInfo, token: string) {
   $currentUser.set(user);
   $avatarUrl.set(getAvatarUrl(user.avatar));
   $showAuthModal.set(false);
+  notifyAuthChanged();
 }
 
 export function logout() {
@@ -29,6 +31,7 @@ export function logout() {
   $isLoggedIn.set(false);
   $currentUser.set(null);
   $avatarUrl.set('');
+  notifyAuthChanged();
 }
 
 export function openAuth(mode: 'login' | 'register' = 'login') {

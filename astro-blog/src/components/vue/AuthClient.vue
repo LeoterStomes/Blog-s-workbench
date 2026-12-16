@@ -196,6 +196,12 @@ import { request } from '@lib/api';
 import { login as storeLogin } from '@lib/store';
 import AnimatedEye from './AnimatedEye.vue';
 
+const props = withDefaults(defineProps<{
+  redirectTo?: string;
+}>(), {
+  redirectTo: '',
+});
+
 // ── Form state ──
 const isLogin = ref(true);
 const loading = ref(false);
@@ -416,7 +422,7 @@ async function submit() {
         body: { username: form.username, password: form.password },
       });
       storeLogin(data.user, data.token);
-      window.location.href = data.user?.user_type === 2 ? '/admin' : '/';
+      window.location.href = props.redirectTo || (data.user?.user_type === 2 ? '/admin' : '/');
     } else {
       // 注册 — 需邮箱 + 邮箱验证码
       if (!form.email || !form.email.includes('@')) {
@@ -443,7 +449,7 @@ async function submit() {
         body: { username: form.username, password: form.password },
       });
       storeLogin(data.user, data.token);
-      window.location.href = data.user?.user_type === 2 ? '/admin' : '/';
+      window.location.href = props.redirectTo || (data.user?.user_type === 2 ? '/admin' : '/');
     }
   } catch (e: any) {
     errorMsg.value = e.message || '操作失败，请重试';

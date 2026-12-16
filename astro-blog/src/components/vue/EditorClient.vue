@@ -18,6 +18,23 @@
         </div>
       </div>
 
+      <div v-if="recoverySnapshot" class="draft-recovery-banner" role="status">
+        <span class="draft-recovery-icon">↺</span>
+        <span class="draft-recovery-copy">
+          <strong>发现上次未同步的本地草稿</strong>
+          <small>{{ recoveryLabel }} · 仅保存在当前账号的本机浏览器中</small>
+        </span>
+        <div class="draft-recovery-actions">
+          <button type="button" @click="restoreRecoverySnapshot">恢复草稿</button>
+          <button type="button" class="quiet" @click="discardRecoverySnapshot">放弃本地草稿</button>
+        </div>
+      </div>
+
+      <div v-if="autosaveState !== 'idle'" class="draft-autosave-status" :class="`is-${autosaveState}`">
+        <span />
+        <span>{{ autosaveLabel }}</span>
+      </div>
+
       <!-- Title -->
       <input v-model="title" placeholder="文章标题..." class="w-full text-3xl font-bold text-gray-800 mb-4 outline-none border-none bg-transparent placeholder-gray-300" />
 
@@ -76,9 +93,11 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { $isLoggedIn } from '@lib/store';
-import { getToken } from '@lib/auth';
+import { getToken, getUser } from '@lib/auth';
+import { AUTH_CHANGED_EVENT } from '@lib/authEvents';
+import { deleteStoredDraft, getStoredDraft, putStoredDraft } from '@lib/draftStorage';
 
 const loggedIn = ref(false);
 const title = ref('');
@@ -90,9 +109,233 @@ const categories = ref<any[]>([]);
 const editorRef = ref<HTMLElement>();
 
 const editId = ref<string | null>(null);
+const recoverySnapshot = ref<DraftSnapshot | null>(null);
+const autosaveState = ref<'idle' | 'saving' | 'saved' | 'error' | 'synced'>('idle');
+const lastAutosaveAt = ref<Date | null>(null);
+
+interface DraftSnapshot {
+  version: 1;
+  userId: number;
+  articleId: string;
+  title: string;
+  categoryId: number;
+  tags: string;
+  content: string;
+  updatedAt: number;
+}
+
+const AUTOSAVE_DELAY = 900;
+let autosaveTimer: number | null = null;
+let hydratingDraft = true;
+let draftUserId = getUser()?.id || 0;
+let newDraftToken = getNewDraftToken();
+let lastSyncedFingerprint = '';
+let draftStorageGeneration = 0;
+
+const recoveryLabel = computed(() => (
+  recoverySnapshot.value
+    ? new Intl.DateTimeFormat('zh-CN', {
+      month: 'numeric',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    }).format(new Date(recoverySnapshot.value.updatedAt))
+    : ''
+));
+
+const autosaveLabel = computed(() => {
+  if (autosaveState.value === 'saving') return '正在保存本地草稿...';
+  if (autosaveState.value === 'error') return '本地自动保存失败';
+  if (autosaveState.value === 'synced') return '已同步到服务器';
+  if (!lastAutosaveAt.value) return '已自动保存';
+  return `已自动保存 ${new Intl.DateTimeFormat('zh-CN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  }).format(lastAutosaveAt.value)}`;
+});
+
+function getNewDraftToken(): string {
+  const storageKey = 'ray:editor:new-draft-token';
+  const existing = sessionStorage.getItem(storageKey);
+  if (existing) return existing;
+  const token = crypto.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  sessionStorage.setItem(storageKey, token);
+  return token;
+}
+
+function autosaveStorageKey(userId = draftUserId): string {
+  if (!userId) return '';
+  const draftKey = editId.value ? `article:${editId.value}` : `new:${newDraftToken}`;
+  return `ray:editor-draft:v1:${userId}:${draftKey}`;
+}
+
+function snapshotHasContent(value: DraftSnapshot): boolean {
+  return Boolean(value.title.trim() || value.tags.trim() || value.content.trim());
+}
+
+function draftFingerprint(): string {
+  return JSON.stringify({
+    title: title.value,
+    categoryId: Number(categoryId.value) || 0,
+    tags: tags.value,
+    content: editorRef.value?.innerHTML || '',
+  });
+}
+
+function scheduleAutosave() {
+  if (hydratingDraft || !loggedIn.value) return;
+  if (autosaveTimer !== null) window.clearTimeout(autosaveTimer);
+  autosaveTimer = window.setTimeout(() => {
+    autosaveTimer = null;
+    void saveLocalSnapshot();
+  }, AUTOSAVE_DELAY);
+}
+
+async function saveLocalSnapshot(userIdOverride?: number) {
+  if (!loggedIn.value) return;
+  const userId = Number.isFinite(userIdOverride) ? Number(userIdOverride) : (getUser()?.id || 0);
+  if (!userId || (draftUserId && userId !== draftUserId)) return;
+  draftUserId = userId;
+  const key = autosaveStorageKey(userId);
+  if (!key) return;
+  if (lastSyncedFingerprint && draftFingerprint() === lastSyncedFingerprint) {
+    await deleteStoredDraft(key);
+    autosaveState.value = 'synced';
+    lastAutosaveAt.value = null;
+    return;
+  }
+  const snapshot: DraftSnapshot = {
+    version: 1,
+    userId,
+    articleId: editId.value || '',
+    title: title.value,
+    categoryId: Number(categoryId.value) || 0,
+    tags: tags.value,
+    content: editorRef.value?.innerHTML || '',
+    updatedAt: Date.now(),
+  };
+  autosaveState.value = 'saving';
+  try {
+    if (!snapshotHasContent(snapshot)) {
+      await deleteStoredDraft(key);
+      autosaveState.value = 'idle';
+      lastAutosaveAt.value = null;
+      return;
+    }
+    const generation = draftStorageGeneration;
+    await putStoredDraft(key, snapshot);
+    if (generation !== draftStorageGeneration) {
+      await deleteStoredDraft(key);
+      return;
+    }
+    lastAutosaveAt.value = new Date(snapshot.updatedAt);
+    autosaveState.value = 'saved';
+  } catch {
+    autosaveState.value = 'error';
+  }
+}
+
+async function readRecoverySnapshot(): Promise<DraftSnapshot | null> {
+  if (!loggedIn.value) return null;
+  const userId = getUser()?.id || 0;
+  if (!userId) return null;
+  const key = autosaveStorageKey(userId);
+  if (!key) return null;
+  try {
+    const parsed = await getStoredDraft<DraftSnapshot>(key);
+    if (
+      !parsed
+      || parsed.version !== 1
+      || parsed.userId !== userId
+      || !Number.isFinite(parsed.updatedAt)
+      || !snapshotHasContent(parsed)
+    ) {
+      await deleteStoredDraft(key);
+      return null;
+    }
+    return parsed;
+  } catch {
+    await deleteStoredDraft(key);
+    return null;
+  }
+}
+
+async function dismissRecoverySnapshot() {
+  if (!recoverySnapshot.value) return;
+  const key = autosaveStorageKey(recoverySnapshot.value.userId);
+  if (key) await deleteStoredDraft(key);
+  recoverySnapshot.value = null;
+}
+
+async function restoreRecoverySnapshot() {
+  const snapshot = recoverySnapshot.value;
+  if (!snapshot || snapshot.userId !== draftUserId) {
+    await dismissRecoverySnapshot();
+    return;
+  }
+  title.value = snapshot.title;
+  categoryId.value = snapshot.categoryId;
+  tags.value = snapshot.tags;
+  if (editorRef.value) editorRef.value.innerHTML = snapshot.content;
+  lastAutosaveAt.value = new Date(snapshot.updatedAt);
+  autosaveState.value = 'saved';
+  recoverySnapshot.value = null;
+  showToast('已恢复本地草稿');
+}
+
+async function discardRecoverySnapshot() {
+  await dismissRecoverySnapshot();
+  autosaveState.value = 'idle';
+  lastAutosaveAt.value = null;
+  showToast('已放弃本地草稿');
+}
+
+async function clearLocalSnapshot(extraKey = '') {
+  draftStorageGeneration += 1;
+  if (autosaveTimer !== null) {
+    window.clearTimeout(autosaveTimer);
+    autosaveTimer = null;
+  }
+  const key = autosaveStorageKey();
+  await Promise.all([
+    key ? deleteStoredDraft(key) : Promise.resolve(),
+    extraKey ? deleteStoredDraft(extraKey) : Promise.resolve(),
+  ]);
+  if (!editId.value) {
+    sessionStorage.removeItem('ray:editor:new-draft-token');
+  }
+  recoverySnapshot.value = null;
+  autosaveState.value = 'synced';
+  lastSyncedFingerprint = draftFingerprint();
+  lastAutosaveAt.value = null;
+}
+
+function handleEditorAuthChange() {
+  const nextUserId = getUser()?.id || 0;
+  if (nextUserId === draftUserId) {
+    loggedIn.value = $isLoggedIn.get();
+    return;
+  }
+  if (autosaveTimer !== null) {
+    window.clearTimeout(autosaveTimer);
+    autosaveTimer = null;
+  }
+  void (async () => {
+    await saveLocalSnapshot(draftUserId);
+    window.location.reload();
+  })();
+}
+
+function handleBeforeUnload() {
+  void saveLocalSnapshot();
+}
 
 onMounted(async () => {
   loggedIn.value = $isLoggedIn.get();
+  draftUserId = getUser()?.id || 0;
+  window.addEventListener(AUTH_CHANGED_EVENT, handleEditorAuthChange);
   try {
     const r = await fetch('/api/knowledge/category/tree');
     const j = await r.json();
@@ -116,6 +359,31 @@ onMounted(async () => {
       }
     } catch { /* */ }
   }
+  await nextTick();
+  const snapshot = await readRecoverySnapshot();
+  if (snapshot) {
+    const differs = (
+      snapshot.title !== title.value
+      || snapshot.categoryId !== Number(categoryId.value)
+      || snapshot.tags !== tags.value
+      || snapshot.content !== (editorRef.value?.innerHTML || '')
+    );
+    if (differs) recoverySnapshot.value = snapshot;
+    else await deleteStoredDraft(autosaveStorageKey());
+  }
+  hydratingDraft = false;
+});
+
+watch([title, categoryId, tags], () => {
+  scheduleAutosave();
+});
+
+window.addEventListener('beforeunload', handleBeforeUnload);
+onBeforeUnmount(() => {
+  window.removeEventListener(AUTH_CHANGED_EVENT, handleEditorAuthChange);
+  window.removeEventListener('beforeunload', handleBeforeUnload);
+  if (autosaveTimer !== null) window.clearTimeout(autosaveTimer);
+  void saveLocalSnapshot();
 });
 
 function execCmd(cmd: string, arg?: string) {
@@ -273,7 +541,11 @@ function applySlash(opt: typeof slashOptions[0]) {
   slashOpen.value = false;
 }
 
-function onContentInput() { setPlaceholder(); checkSlash(); }
+function onContentInput() {
+  setPlaceholder();
+  checkSlash();
+  scheduleAutosave();
+}
 
 function onTab() {
   const sel = window.getSelection();
@@ -737,6 +1009,7 @@ async function saveArticle(status: number) {
     return;
   }
   saving.value = true;
+  const oldSnapshotKey = autosaveStorageKey();
   try {
     const body = JSON.stringify({
       title: title.value, content, categoryId: categoryId.value,
@@ -756,6 +1029,7 @@ async function saveArticle(status: number) {
             method: 'POST', headers: { token: getToken() || '' },
           });
         }
+        await clearLocalSnapshot(oldSnapshotKey || '');
         showToast(status === 1 ? '已更新并发布！' : '已保存');
         if (status === 1) setTimeout(() => { window.location.href = `/blog/${editId.value}`; }, 800);
       } else {
@@ -769,13 +1043,20 @@ async function saveArticle(status: number) {
       const j = await res.json();
       if (j.code === '200') {
         articleId = j.data?.id;
+        if (articleId) {
+          editId.value = String(articleId);
+          sessionStorage.removeItem('ray:editor:new-draft-token');
+          history.replaceState(null, '', `${window.location.pathname}?id=${encodeURIComponent(articleId)}`);
+        }
         if (status === 1) {
           await fetch(`/api/knowledge/article/${articleId}/publish`, {
             method: 'POST', headers: { token: getToken() || '' },
           });
+          await clearLocalSnapshot(oldSnapshotKey || '');
           showToast('发布成功！');
           setTimeout(() => { window.location.href = `/blog/${articleId}`; }, 800);
         } else {
+          await clearLocalSnapshot(oldSnapshotKey || '');
           showToast('草稿已保存');
         }
       } else {
@@ -895,5 +1176,115 @@ const tools = [
 /* Inline editing cursor color */
 .editor-area:focus {
   caret-color: #5b7bff;
+}
+
+.draft-recovery-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: -2px 0 18px;
+  padding: 12px 14px;
+  border: 1px solid rgba(91, 123, 255, 0.22);
+  border-radius: 12px;
+  background: linear-gradient(135deg, rgba(91, 123, 255, 0.09), rgba(240, 244, 255, 0.78));
+  color: #35405d;
+}
+
+.draft-recovery-icon {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+  place-items: center;
+  border-radius: 9px;
+  background: #5b7bff;
+  color: white;
+  font-size: 18px;
+  box-shadow: 0 5px 14px rgba(91, 123, 255, 0.24);
+}
+
+.draft-recovery-copy {
+  display: grid;
+  flex: 1;
+  gap: 3px;
+  min-width: 0;
+}
+
+.draft-recovery-copy strong {
+  font-size: 13px;
+}
+
+.draft-recovery-copy small {
+  color: #7e879c;
+  font-size: 11px;
+}
+
+.draft-recovery-actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 7px;
+}
+
+.draft-recovery-actions button {
+  padding: 7px 11px;
+  border: 0;
+  border-radius: 8px;
+  background: #5b7bff;
+  color: white;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.draft-recovery-actions button.quiet {
+  border: 1px solid rgba(91, 123, 255, 0.2);
+  background: rgba(255, 255, 255, 0.7);
+  color: #5c6784;
+}
+
+.draft-autosave-status {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 7px;
+  min-height: 20px;
+  margin: -3px 2px 8px;
+  color: #8c94a6;
+  font-size: 10px;
+}
+
+.draft-autosave-status > span:first-child {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #aeb5c3;
+}
+
+.draft-autosave-status.is-saving > span:first-child {
+  background: #d89522;
+}
+
+.draft-autosave-status.is-saved > span:first-child,
+.draft-autosave-status.is-synced > span:first-child {
+  background: #22a06b;
+}
+
+.draft-autosave-status.is-error {
+  color: #d44747;
+}
+
+.draft-autosave-status.is-error > span:first-child {
+  background: #d44747;
+}
+
+@media (max-width: 640px) {
+  .draft-recovery-banner {
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+
+  .draft-recovery-actions {
+    width: 100%;
+    padding-left: 44px;
+  }
 }
 </style>

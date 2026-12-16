@@ -1,8 +1,31 @@
 <template>
-  <div class="workbench" :style="{ '--wb-font-scale': textZoomFactor }">
+  <div
+    class="workbench"
+    :class="{ 'with-taskbar': browserOpen || openSections.length > 0, 'notes-mode': activeSection === 'notes' }"
+    :style="{ '--wb-font-scale': textZoomFactor }"
+  >
+    <div v-if="!authReady" class="auth-gate auth-checking">
+      <span class="auth-gate-mark">R</span>
+      <strong>正在验证账号</strong>
+      <small>同步工作台与博客的登录状态...</small>
+    </div>
+    <div v-else-if="!loggedIn && authError" class="auth-gate auth-checking">
+      <span class="auth-gate-mark">!</span>
+      <strong>暂时无法验证账号</strong>
+      <small>{{ authError }}</small>
+      <button type="button" @click="refreshAuthentication(true)">重新验证</button>
+    </div>
+    <div v-else-if="!loggedIn" class="auth-gate auth-login">
+      <AuthClient redirect-to="/workbench" />
+    </div>
+
     <div class="workbench-glow" />
 
-    <header class="workbench-topbar">
+    <header
+      class="workbench-topbar"
+      :class="{ 'window-overlay-open': blogOpen || workflowExpanded }"
+      @dblclick="handleTitlebarDoubleClick"
+    >
       <div class="topbar-leading">
         <button class="icon-button mobile-only" type="button" aria-label="打开导航" @click="navOpen = true">
           <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
@@ -22,6 +45,10 @@
         <span v-if="isDesktop" class="desktop-state">桌面版 {{ desktopVersion }}</span>
         <button v-if="isDesktop" class="workspace-button" type="button" @click="chooseLocalWorkspace">
           {{ workspaceRoot ? '切换工作区' : '选择工作区' }}
+        </button>
+        <button v-if="loggedIn" class="account-switch-button" type="button" @click="switchAccount">
+          <svg viewBox="0 0 24 24"><path d="M8 7h11m0 0l-3-3m3 3l-3 3M16 17H5m0 0l3-3m-3 3l3 3" /></svg>
+          切换账号
         </button>
         <div class="font-zoom" role="group" aria-label="界面字号">
           <button
@@ -48,23 +75,69 @@
           <svg viewBox="0 0 24 24"><path d="M4 5h16v14H4zM8 9h8M8 13h6" /></svg>
           博客
         </button>
+        <button class="web-browser-button" type="button" @click="openWebBrowser()">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3a15 15 0 010 18M12 3a15 15 0 000 18" /></svg>
+          网页
+        </button>
+        <button
+          v-if="activeSection !== 'desktop'"
+          class="workspace-window-minimize"
+          type="button"
+          title="最小化当前功能窗口"
+          aria-label="最小化当前功能窗口"
+          @click="minimizeSection(activeSection)"
+        >
+          <svg viewBox="0 0 24 24"><path d="M5 12h14" /></svg>
+        </button>
         <span class="service-state"><i /> Agent 在线</span>
         <button class="icon-button context-mobile-only" type="button" aria-label="打开上下文" @click="contextOpen = true">
           <svg viewBox="0 0 24 24"><path d="M4 5h16v14H4zM15 5v14" /></svg>
         </button>
+        <div v-if="isDesktop" class="window-controls" role="group" aria-label="窗口控制">
+          <button type="button" title="最小化" aria-label="最小化窗口" @click="minimizeWorkbenchWindow">
+            <svg viewBox="0 0 16 16"><path d="M4 8h8" /></svg>
+          </button>
+          <button
+            type="button"
+            :class="{ active: windowMaximized }"
+            :title="windowMaximized ? '还原窗口' : '最大化窗口'"
+            :aria-label="windowMaximized ? '还原窗口' : '最大化窗口'"
+            @click="toggleWorkbenchWindow"
+          >
+            <svg v-if="windowMaximized" viewBox="0 0 16 16">
+              <path d="M5 3h8v8M3 5h8v8H3z" />
+            </svg>
+            <svg v-else viewBox="0 0 16 16"><path d="M3 3h10v10H3z" /></svg>
+          </button>
+          <button class="window-close" type="button" title="关闭" aria-label="关闭窗口" @click="closeWorkbenchWindow">
+            <svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8" /></svg>
+          </button>
+        </div>
       </div>
     </header>
 
-    <div class="workbench-layout">
+    <div
+      class="workbench-layout"
+      :class="{ 'left-sidebar-hidden': leftSidebarCollapsed, 'right-sidebar-hidden': rightSidebarCollapsed }"
+    >
       <div v-if="navOpen || contextOpen" class="scrim" @click="closePanels" />
+      <button v-if="leftSidebarCollapsed" type="button" class="sidebar-restore left" title="展开左侧导航" @click="toggleLeftSidebar">
+        <svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6" /></svg>
+      </button>
+      <button v-if="rightSidebarCollapsed" type="button" class="sidebar-restore right" title="展开右侧上下文" @click="toggleRightSidebar">
+        <svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6" /></svg>
+      </button>
 
       <aside class="workbench-nav" :class="{ 'panel-open': navOpen }">
         <div class="brand-lockup">
           <div class="brand-orbit"><span>R</span></div>
-          <div>
+          <div class="brand-copy">
             <p class="brand-name">RAY STUDIO</p>
             <p class="brand-caption">PERSONAL CONTENT OS</p>
           </div>
+          <button type="button" class="sidebar-collapse-button" title="最小化左侧导航" @click="toggleLeftSidebar">
+            <svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6" /></svg>
+          </button>
         </div>
 
         <button class="new-task-button" type="button" @click="startNewTask">
@@ -91,7 +164,7 @@
         <section class="recent-section">
           <div class="section-heading">
             <span>最近任务</span>
-            <button type="button" title="刷新" @click="fetchSessions">
+            <button type="button" title="刷新" @click="fetchSessions()">
               <svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 10-2.34 5.66M20 4v7h-7" /></svg>
             </button>
           </div>
@@ -124,7 +197,7 @@
         </section>
 
         <div class="nav-footer">
-          <button type="button" class="account" @click="selectSection(navigation[3])">
+          <button type="button" class="account" @click="selectSection(navigation.find(item => item.key === 'profile') || navigation[0])">
             <span class="account-avatar">
               <img v-if="userAvatarUrl" :src="userAvatarUrl" alt="" />
               <template v-else>{{ userInitial }}</template>
@@ -138,7 +211,85 @@
         </div>
       </aside>
 
-      <main class="workbench-main">
+      <main ref="workbenchMainRef" class="workbench-main">
+        <section v-if="browserOpen && !browserMinimized" class="web-browser-shell" aria-label="内嵌网页浏览器">
+          <nav class="web-browser-tabs" aria-label="网页标签">
+            <div
+              v-for="tab in browserState.tabs"
+              :key="tab.id"
+              class="web-browser-tab"
+              :class="{ active: tab.id === browserState.activeTabId }"
+            >
+              <button type="button" class="web-browser-tab-main" :title="tab.url || tab.title" @click="activateBrowserTab(tab.id)">
+                <span v-if="tab.loading" class="web-browser-tab-loading" />
+                <svg v-else viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" /><path d="M4 12h16M12 4a12 12 0 010 16M12 4a12 12 0 000 16" /></svg>
+                <span>{{ tab.title || tab.url || '新网页' }}</span>
+              </button>
+              <button type="button" class="web-browser-tab-close" title="关闭标签" @click="closeBrowserTab(tab.id)">
+                <svg viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17" /></svg>
+              </button>
+            </div>
+            <button type="button" class="web-browser-new-tab" title="新建网页" @click="createBrowserTab">
+              <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg>
+            </button>
+          </nav>
+          <header class="web-browser-toolbar">
+            <div class="web-browser-nav">
+              <button type="button" title="后退" :disabled="!browserState.canGoBack" @click="desktopBridge?.browserBack?.()">
+                <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6" /></svg>
+              </button>
+              <button type="button" title="前进" :disabled="!browserState.canGoForward" @click="desktopBridge?.browserForward?.()">
+                <svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6" /></svg>
+              </button>
+              <button
+                type="button"
+                :title="browserLoading ? '停止加载' : '刷新'"
+                @click="browserLoading ? desktopBridge?.browserStop?.() : desktopBridge?.browserReload?.()"
+              >
+                <svg v-if="browserLoading" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" /></svg>
+                <svg v-else viewBox="0 0 24 24"><path d="M20 11a8 8 0 10-2.34 5.66M20 4v7h-7" /></svg>
+              </button>
+            </div>
+            <form class="web-browser-address" @submit.prevent="navigateEmbeddedBrowser">
+              <span class="web-browser-lock">
+                <svg viewBox="0 0 24 24"><path d="M7 10V7a5 5 0 0110 0v3M5 10h14v11H5z" /></svg>
+              </span>
+              <input v-model="browserAddress" type="text" inputmode="url" aria-label="网页地址" spellcheck="false" />
+            </form>
+            <button
+              type="button"
+              class="web-browser-save-button"
+              :disabled="materialSaving || Boolean(browserError)"
+              title="把当前网页正文或选中文字保存到素材库"
+              @click="saveEmbeddedPageMaterial"
+            >
+              <svg viewBox="0 0 24 24"><path d="M5 4h12l2 2v14H5zM8 4v6h8V4M8 16h8" /></svg>
+              {{ materialSaving ? '保存中' : '保存素材' }}
+            </button>
+            <button
+              type="button"
+              class="web-browser-agent-button"
+              :disabled="browserAttaching || Boolean(browserError)"
+              :title="embeddedPageContext ? '立即重新读取当前网页；发送任务时也会自动同步' : '读取当前网页并附加给 Agent'"
+              @click="attachEmbeddedPageToAgent"
+            >
+              <span :class="{ active: embeddedPageContext }" />
+              {{ browserAttaching ? '读取中' : embeddedPageContext ? '同步当前页' : '让 Agent 查看' }}
+            </button>
+            <button type="button" class="web-browser-minimize" title="最小化网页" @click="minimizeWebBrowser">
+              <svg viewBox="0 0 24 24"><path d="M5 12h14" /></svg>
+            </button>
+            <button type="button" class="web-browser-close" title="关闭网页" @click="closeWebBrowser">
+              <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" /></svg>
+            </button>
+          </header>
+          <div v-if="browserMessage || browserError" class="web-browser-notice" :class="{ error: browserError }">
+            <span>{{ browserError || browserMessage }}</span>
+            <button v-if="embeddedPageContext" type="button" @click="removeEmbeddedPageContext">移除网页上下文</button>
+          </div>
+          <div ref="browserViewportRef" class="web-browser-viewport" />
+        </section>
+
         <div
           class="main-scroll"
           :class="{
@@ -146,6 +297,33 @@
             'idle-mode': activeSection === 'overview' && taskEvents.length === 0,
           }"
         >
+          <section v-if="activeSection === 'desktop'" class="workspace-view workspace-desktop-view">
+            <span class="workspace-desktop-mark">R</span>
+            <span class="eyebrow">WORKSPACE DESKTOP</span>
+            <h1>工作区桌面</h1>
+            <p>功能窗口已最小化并保留当前状态。点击底部任务栏或下面的入口恢复。</p>
+            <div class="workspace-desktop-launchers">
+              <button
+                v-for="section in minimizedSections"
+                :key="section"
+                type="button"
+                @click="restoreSection(section)"
+              >
+                <span v-html="sectionIcon(section)" />
+                <strong>{{ sectionLabel(section) }}</strong>
+                <small>{{ sectionTaskbarSummary(section) }}</small>
+              </button>
+            </div>
+          </section>
+
+          <section
+            v-if="openSections.includes('notes')"
+            v-show="activeSection === 'notes'"
+            class="workspace-view notes-view"
+          >
+            <WorkbenchNotes />
+          </section>
+
           <template v-if="activeSection === 'overview' && taskEvents.length === 0">
             <section class="intro-block">
               <div class="intro-kicker">
@@ -153,8 +331,30 @@
                 <span class="kicker-line" />
                 <span>让每次创作都有上下文</span>
               </div>
-              <h1>把想法，<br /><em>推到发布。</em></h1>
-              <p>从选题、检索到写作与检查，在一个持续保留上下文的工作台里完成。</p>
+              <h1 :aria-label="`${typedIntroTitle[0]}${typedIntroTitle[1]}`">
+                <span>
+                  {{ typedIntroTitle[0] }}<i
+                    v-if="introCursor === 'title-1'"
+                    class="intro-caret"
+                    aria-hidden="true"
+                  />
+                </span>
+                <br />
+                <em>
+                  {{ typedIntroTitle[1] }}<i
+                    v-if="introCursor === 'title-2'"
+                    class="intro-caret"
+                    aria-hidden="true"
+                  />
+                </em>
+              </h1>
+              <p :aria-label="typedIntroSubtitle">
+                {{ typedIntroSubtitle }}<i
+                  v-if="introCursor === 'subtitle'"
+                  class="intro-caret subtitle-caret"
+                  aria-hidden="true"
+                />
+              </p>
             </section>
 
             <section class="quick-section" aria-labelledby="quick-title">
@@ -229,9 +429,14 @@
             <div
               ref="taskFeedRef"
               class="task-feed"
+              :class="{ 'is-streaming': isRunning }"
               role="log"
               aria-live="polite"
+              tabindex="0"
               @scroll.passive="handleTaskFeedScroll"
+              @wheel.passive="handleTaskFeedWheel"
+              @keydown="handleTaskFeedKeydown"
+              @pointerdown.passive="handleTaskFeedPointerDown"
             >
               <template
                 v-for="event in visibleTaskEvents"
@@ -362,111 +567,162 @@
             <div class="workspace-view-toolbar">
               <div class="workspace-view-heading compact">
                 <span class="eyebrow">AGENT CAPABILITY LIBRARY</span>
-                <h1>能力资产库</h1>
-                <p>集中查看 Agent 的 Skill、MCP 与 Prompt，保留触发词、工具映射和原始内容。</p>
+                <h1>{{ assetWorkspaceTitle }}</h1>
+                <p>{{ assetWorkspaceDescription }}</p>
               </div>
-              <button type="button" class="capability-import-button" @click="openCapabilityImport">
-                <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg>
-                导入能力
-              </button>
+              <div class="capability-toolbar-actions">
+                <button
+                  type="button"
+                  class="capability-refresh-button"
+                  :disabled="assetRefreshing"
+                  title="重新读取素材库"
+                  aria-label="刷新素材库"
+                  @click="refreshAssetWorkspace"
+                >
+                  <svg :class="{ spinning: assetRefreshing }" viewBox="0 0 24 24">
+                    <path d="M20 11a8 8 0 10-2.34 5.66M20 4v7h-7" />
+                  </svg>
+                  {{ assetRefreshing ? '刷新中' : '刷新' }}
+                </button>
+                <button v-if="assetWorkspace === 'capabilities'" type="button" class="capability-import-button" @click="openCapabilityImport">
+                  <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg>
+                  导入能力
+                </button>
+              </div>
             </div>
 
             <div v-if="!loggedIn" class="workspace-notice">
               <strong>登录后查看能力资产库</strong>
               <a href="/auth/login">去登录</a>
             </div>
-            <div v-else-if="capabilityLoading" class="workspace-notice">正在读取能力目录...</div>
-            <div v-else-if="capabilityError" class="workspace-notice error">
-              <span>{{ capabilityError }}</span>
-              <button type="button" @click="fetchCapabilities(true)">重试</button>
-            </div>
             <template v-else>
-              <div class="capability-kind-filters">
+              <nav class="asset-workspace-tabs" aria-label="素材库分类">
                 <button
-                  v-for="filter in capabilityKinds"
-                  :key="filter.key"
+                  v-for="tab in assetWorkspaceTabs"
+                  :key="tab.key"
                   type="button"
-                  :class="{ active: capabilityKind === filter.key }"
-                  @click="capabilityKind = filter.key"
+                  :class="{ active: assetWorkspace === tab.key }"
+                  @click="selectAssetWorkspace(tab.key)"
                 >
-                  {{ filter.label }}
-                  <span>{{ filter.count }}</span>
+                  {{ tab.label }}
+                  <small>{{ tab.caption }}</small>
                 </button>
-              </div>
-              <div class="capability-category-bar">
-                <button
-                  v-for="category in capabilityCategories"
-                  :key="category.name"
-                  type="button"
-                  :class="{ active: capabilityCategory === category.name }"
-                  @click="capabilityCategory = category.name"
-                >
-                  {{ category.name }}
-                  <span v-if="category.count">{{ category.count }}</span>
-                </button>
-                <label class="capability-search">
-                  <svg viewBox="0 0 24 24"><path d="M11 18a7 7 0 100-14 7 7 0 000 14zm5-2l5 5" /></svg>
-                  <input v-model.trim="capabilitySearch" type="search" placeholder="搜索能力、触发词或工具" />
-                </label>
-              </div>
+              </nav>
 
-              <div v-if="filteredCapabilities.length" class="capability-grid">
-                <article
-                  v-for="capability in filteredCapabilities"
-                  :key="capability.id"
-                  class="capability-card"
-                  :class="[`is-${capability.kind}`, { disabled: !capability.enabled }]"
-                >
-                  <header class="capability-card-head">
-                    <span class="capability-mark">{{ capabilityKindMark(capability.kind) }}</span>
-                    <span class="capability-title">
-                      <strong>{{ capability.name }}</strong>
-                      <small>{{ capabilityKindLabel(capability.kind) }} · {{ capabilitySourceLabel(capability.source) }}</small>
-                    </span>
-                    <span class="capability-status" :class="`status-${capability.status}`">{{ capabilityStatusLabel(capability.status) }}</span>
-                    <label class="capability-switch" :class="{ enabled: capability.enabled, busy: capabilityToggling.includes(capability.id) }">
-                      <input
-                        type="checkbox"
-                        :checked="capability.enabled"
-                        :disabled="capabilityToggling.includes(capability.id)"
-                        :aria-label="`${capability.enabled ? '关闭' : '启用'} ${capability.name}`"
-                        @change="toggleCapability(capability, $event)"
-                      />
-                      <span />
-                    </label>
-                  </header>
-                  <div class="capability-category">{{ capability.category }}</div>
-                  <p class="capability-description">{{ capability.description }}</p>
+              <WorkbenchAssetHub
+                v-if="assetWorkspace !== 'capabilities'"
+                :key="`${assetWorkspace}:${assetHubRevision}`"
+                :view="assetWorkspace"
+                :app-version="desktopVersion"
+                @use-context="useAssetHubContext"
+                @use-prompt="useAssetHubPrompt"
+                @open-browser="openAssetHubBrowser"
+                @preset-imported="applyImportedPreset"
+              />
 
-                  <div v-if="capability.tools.length || capability.links.length" class="capability-mapping">
-                    <span class="mapping-label">映射</span>
-                    <span v-for="tool in capability.tools.slice(0, 3)" :key="tool" class="mapping-tool">{{ tool }}</span>
-                    <span v-if="capability.tools.length > 3" class="mapping-more">+{{ capability.tools.length - 3 }}</span>
-                    <span v-if="capability.links.length" class="mapping-link">{{ capability.links.length }} 个关联文档</span>
+              <template v-else>
+                <div v-if="capabilityLoading" class="workspace-notice">正在读取能力目录...</div>
+                <div v-else-if="capabilityError" class="workspace-notice error">
+                  <span>{{ capabilityError }}</span>
+                  <button type="button" @click="fetchCapabilities(true)">重试</button>
+                </div>
+                <template v-else>
+                  <div v-if="reviewCapabilityCount" class="capability-review-notice">
+                    <span>{{ reviewCapabilityCount }} 个待确认能力已置顶显示</span>
+                    <small>这些是 Agent 新建的草稿，确认前不会自动启用。</small>
                   </div>
-
-                  <div v-if="capability.triggers.length" class="capability-triggers">
-                    <span v-for="trigger in capability.triggers.slice(0, 4)" :key="trigger">{{ trigger }}</span>
-                    <span v-if="capability.triggers.length > 4">+{{ capability.triggers.length - 4 }}</span>
-                  </div>
-
-                  <footer class="capability-card-actions">
-                    <button type="button" @click="openCapabilityDetail(capability)">查看内容</button>
-                    <button type="button" @click="copyCapability(capability)">复制</button>
-                    <button type="button" :disabled="!capability.enabled" @click="useCapabilityInTask(capability)">带入任务</button>
+                  <div class="capability-kind-filters">
                     <button
-                      v-if="capability.source === 'imported'"
+                      v-for="filter in capabilityKinds"
+                      :key="filter.key"
                       type="button"
-                      class="danger"
-                      @click="deleteCapability(capability)"
+                      :class="{ active: capabilityKind === filter.key }"
+                      @click="capabilityKind = filter.key"
                     >
-                      移除
+                      {{ filter.label }}
+                      <span>{{ filter.count }}</span>
                     </button>
-                  </footer>
-                </article>
-              </div>
-              <div v-else class="workspace-notice">当前筛选条件下没有能力资产。</div>
-              <div v-if="capabilityMessage" class="capability-message">{{ capabilityMessage }}</div>
+                  </div>
+                  <div class="capability-category-bar">
+                    <button
+                      v-for="category in capabilityCategories"
+                      :key="category.name"
+                      type="button"
+                      :class="{ active: capabilityCategory === category.name }"
+                      @click="capabilityCategory = category.name"
+                    >
+                      {{ category.name }}
+                      <span v-if="category.count">{{ category.count }}</span>
+                    </button>
+                    <label class="capability-search">
+                      <svg viewBox="0 0 24 24"><path d="M11 18a7 7 0 100-14 7 7 0 000 14zm5-2l5 5" /></svg>
+                      <input v-model.trim="capabilitySearch" type="search" placeholder="搜索能力、触发词或工具" />
+                    </label>
+                  </div>
+
+                  <div v-if="filteredCapabilities.length" class="capability-grid">
+                    <article
+                      v-for="capability in filteredCapabilities"
+                      :key="capability.id"
+                      class="capability-card"
+                      :class="[`is-${capability.kind}`, { disabled: !capability.enabled }]"
+                    >
+                      <header class="capability-card-head">
+                        <span class="capability-mark">{{ capabilityKindMark(capability.kind) }}</span>
+                        <span class="capability-title">
+                          <strong>{{ capability.name }}</strong>
+                          <small>{{ capabilityKindLabel(capability.kind) }} · {{ capabilitySourceLabel(capability.source) }}</small>
+                        </span>
+                        <span class="capability-status" :class="`status-${capability.status}`">{{ capabilityStatusLabel(capability.status) }}</span>
+                        <label class="capability-switch" :class="{ enabled: capability.enabled, busy: capabilityToggling.includes(capability.id) }">
+                          <input
+                            type="checkbox"
+                            :checked="capability.enabled"
+                            :disabled="capabilityToggling.includes(capability.id)"
+                            :aria-label="`${capability.enabled ? '关闭' : '启用'} ${capability.name}`"
+                            @change="toggleCapability(capability, $event)"
+                          />
+                          <span />
+                        </label>
+                      </header>
+                      <div class="capability-category">{{ capability.category }}</div>
+                      <p class="capability-description">{{ capability.description }}</p>
+                      <div v-if="capability.mapping_warning" class="capability-mapping-warning">
+                        {{ capability.mapping_warning }}
+                      </div>
+
+                      <div v-if="capability.tools.length || capability.links.length" class="capability-mapping">
+                        <span class="mapping-label">映射</span>
+                        <span v-for="tool in capability.tools.slice(0, 3)" :key="tool" class="mapping-tool">{{ tool }}</span>
+                        <span v-if="capability.tools.length > 3" class="mapping-more">+{{ capability.tools.length - 3 }}</span>
+                        <span v-if="capability.links.length" class="mapping-link">{{ capability.links.length }} 个关联文档</span>
+                      </div>
+
+                      <div v-if="capability.triggers.length" class="capability-triggers">
+                        <span v-for="trigger in capability.triggers.slice(0, 4)" :key="trigger">{{ trigger }}</span>
+                        <span v-if="capability.triggers.length > 4">+{{ capability.triggers.length - 4 }}</span>
+                      </div>
+
+                      <footer class="capability-card-actions">
+                        <button type="button" @click="openCapabilityDetail(capability)">查看内容</button>
+                        <button v-if="capability.can_edit" type="button" @click="openCapabilityEditor(capability)">编辑</button>
+                        <button type="button" @click="copyCapability(capability)">复制</button>
+                        <button type="button" :disabled="!capability.enabled" @click="useCapabilityInTask(capability)">带入任务</button>
+                        <button
+                          v-if="capability.source === 'imported'"
+                          type="button"
+                          class="danger"
+                          @click="deleteCapability(capability)"
+                        >
+                          移除
+                        </button>
+                      </footer>
+                    </article>
+                  </div>
+                  <div v-else class="workspace-notice">当前筛选条件下没有能力资产。</div>
+                  <div v-if="capabilityMessage" class="capability-message">{{ capabilityMessage }}</div>
+                </template>
+              </template>
             </template>
           </section>
 
@@ -493,6 +749,7 @@
                 <pre v-if="capabilityDetail.kind === 'mcp' || capabilityDetail.source === 'imported' && capabilityDetail.kind === 'mcp'">{{ capabilityConfigText(capabilityDetail) }}</pre>
                 <div v-else class="capability-document agent-markdown" v-html="renderMarkdown(capabilityDetail.content)" />
                 <footer class="capability-detail-foot">
+                  <button v-if="capabilityDetail.can_edit" type="button" @click="openCapabilityEditor(capabilityDetail)">编辑正文</button>
                   <button type="button" @click="copyCapability(capabilityDetail)">复制原始内容</button>
                   <button type="button" :disabled="!capabilityDetail.enabled" @click="useCapabilityInTask(capabilityDetail)">带入当前任务</button>
                 </footer>
@@ -564,6 +821,86 @@
             </div>
           </Transition>
 
+          <Transition name="modal-fade">
+            <div
+              v-if="capabilityPermissionNotice"
+              class="capability-modal"
+              @click.self="capabilityPermissionNotice = false"
+            >
+              <section class="capability-permission-panel" role="dialog" aria-modal="true" aria-labelledby="capability-permission-title">
+                <span class="capability-permission-icon">
+                  <svg viewBox="0 0 24 24"><path d="M7 10V7a5 5 0 0110 0v3M5 10h14v11H5zM12 14v3" /></svg>
+                </span>
+                <span class="eyebrow">ADMIN ONLY</span>
+                <h2 id="capability-permission-title">仅管理员可以导入或删除能力资产</h2>
+                <p>普通用户可以查看、复制和带入已经启用的能力，但不能修改能力库配置。</p>
+                <button type="button" @click="capabilityPermissionNotice = false">我知道了</button>
+              </section>
+            </div>
+          </Transition>
+
+          <Transition name="modal-fade">
+            <div v-if="capabilityEditor" class="capability-modal" @click.self="closeCapabilityEditor">
+              <form class="capability-edit-panel" @submit.prevent="saveCapabilityContent">
+                <header class="capability-detail-head">
+                  <div>
+                    <span class="eyebrow">{{ capabilityKindLabel(capabilityEditor.kind) }} EDITOR</span>
+                    <h2>{{ capabilityEditor.name }}</h2>
+                    <p>保存后会直接更新后端生效；不会修改安装目录中的 Skill 文件。</p>
+                  </div>
+                  <button type="button" class="capability-modal-close" @click="closeCapabilityEditor">
+                    <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" /></svg>
+                  </button>
+                </header>
+                <label class="capability-edit-field">
+                  <span>提示词或技能正文</span>
+                  <textarea v-model="capabilityEditorContent" spellcheck="false" />
+                </label>
+                <div v-if="capabilityEditor.source === 'imported'" class="capability-mapping-editor">
+                  <label>
+                    分类
+                    <input v-model="capabilityEditorCategory" maxlength="80" placeholder="研究与检索" />
+                  </label>
+                  <label>
+                    工具映射
+                    <input v-model="capabilityEditorTools" placeholder="search_web, web_fetch" />
+                  </label>
+                  <label>
+                    触发词
+                    <input v-model="capabilityEditorTriggers" placeholder="Steam 游戏, 好评率" />
+                  </label>
+                  <label>
+                    关联文档
+                    <input v-model="capabilityEditorLinks" placeholder="notes.md, research.md" />
+                  </label>
+                  <button
+                    v-if="capabilityEditor.mapping_suggestions?.tools?.length"
+                    type="button"
+                    class="capability-use-suggestions"
+                    @click="applyCapabilityMappingSuggestions"
+                  >
+                    使用建议工具：{{ capabilityEditor.mapping_suggestions.tools.join('、') }}
+                  </button>
+                </div>
+                <p v-if="capabilityEditorError" class="capability-import-error">{{ capabilityEditorError }}</p>
+                <footer class="capability-detail-foot">
+                  <button
+                    v-if="capabilityEditor.metadata?.has_override && (capabilityEditor.id.startsWith('prompt:') || capabilityEditor.id.startsWith('skill:'))"
+                    type="button"
+                    :disabled="capabilityEditorRestoring"
+                    @click="restoreCapabilityContent"
+                  >
+                    {{ capabilityEditorRestoring ? '恢复中...' : '恢复默认' }}
+                  </button>
+                  <button type="button" @click="closeCapabilityEditor">取消</button>
+                  <button type="submit" :disabled="capabilityEditorSaving">
+                    {{ capabilityEditorSaving ? '同步中...' : '保存并同步' }}
+                  </button>
+                </footer>
+              </form>
+            </div>
+          </Transition>
+
           <section v-if="activeSection === 'profile'" class="workspace-view settings-view">
             <div class="workspace-view-heading compact">
               <span class="eyebrow">WORKBENCH SETTINGS</span>
@@ -615,6 +952,8 @@
                 </div>
                 <p v-if="avatarError" class="avatar-error">{{ avatarError }}</p>
               </section>
+
+              <WorkbenchAppearanceSettings />
 
               <form class="settings-card" @submit.prevent="saveSettings">
                 <div class="settings-card-head">
@@ -678,13 +1017,21 @@
               </section>
             </div>
           </section>
+
+          <section
+            v-if="openSections.includes('secrets')"
+            v-show="activeSection === 'secrets'"
+            class="workspace-view secrets-view"
+          >
+            <UserApiKeyManager :key="authEpoch" />
+          </section>
         </div>
 
         <form v-if="activeSection === 'overview'" class="composer" @submit.prevent="runTask">
           <div class="composer-main">
             <label class="attach-button" title="添加资料">
               <svg viewBox="0 0 24 24"><path d="M15 7l-6.6 6.6a2 2 0 102.8 2.8L18 9.6a4 4 0 00-5.7-5.7l-6.5 6.5a6 6 0 108.5 8.5L20 13" /></svg>
-              <input type="file" multiple accept=".md,.txt,.pdf,.doc,.docx,.png,.jpg,.webp" @change="attachFiles" />
+              <input type="file" multiple accept=".md,.txt,.pdf,.doc,.docx,.xls,.xlsx,.xlsm,.xltx,.xltm,.csv,.tsv,.png,.jpg,.jpeg,.webp" @change="attachFiles" />
             </label>
             <textarea
               ref="composerRef"
@@ -714,6 +1061,8 @@
             <span>{{ taskComposerHint }}</span>
             <span v-if="uploadingFiles">正在上传资料...</span>
             <span v-else-if="attachedFiles.length">{{ attachedFiles.length }} 个资料待接入</span>
+            <span v-else-if="embeddedPageContext">已附加当前网页</span>
+            <span v-else-if="agentFileRoots.length">长期允许 {{ agentFileRoots.length }} 个本地目录</span>
             <span v-else>可连接博客、知识库与上传资料</span>
           </div>
         </form>
@@ -742,20 +1091,39 @@
             <button class="icon-button mobile-only" type="button" aria-label="关闭上下文" @click="contextOpen = false">
               <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" /></svg>
             </button>
+            <button class="context-hide-button" type="button" title="隐藏右侧上下文" @click="toggleRightSidebar">
+              <svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6" /></svg>
+            </button>
           </div>
         </div>
 
         <Transition name="context-fold">
           <div v-if="contextSourcesOpen" class="context-collapsible">
-            <div class="context-tabs">
-              <button class="active" type="button">输出</button>
-              <button type="button">资料</button>
+            <div class="context-tabs" role="tablist" aria-label="上下文视图">
+              <button
+                type="button"
+                role="tab"
+                :aria-selected="contextView === 'output'"
+                :class="{ active: contextView === 'output' }"
+                @click="contextView = 'output'"
+              >
+                输出
+              </button>
+              <button
+                type="button"
+                role="tab"
+                :aria-selected="contextView === 'resources'"
+                :class="{ active: contextView === 'resources' }"
+                @click="openResourceView"
+              >
+                资料
+              </button>
             </div>
 
-            <section class="context-section">
+            <section v-if="contextView === 'output'" class="context-section">
               <div class="context-section-head">
                 <span>已连接</span>
-                <small>3 个来源</small>
+                <small>{{ isDesktop ? '5 个来源' : '3 个来源' }}</small>
               </div>
               <div class="source-card">
                 <span class="source-icon blue"><svg viewBox="0 0 24 24"><path d="M4 5h16v14H4zM8 9h8M8 13h6" /></svg></span>
@@ -769,19 +1137,208 @@
               </div>
               <div class="source-card">
                 <span class="source-icon amber"><svg viewBox="0 0 24 24"><path d="M8 3h8l4 4v14H4V3h4zm8 0v5h5" /></svg></span>
-                <span><strong>当前资料</strong><small>{{ taskFiles.length ? `${taskFiles.length} 个文件` : '等待添加' }}</small></span>
+                <span>
+                  <strong>当前资料</strong>
+                  <small>{{ taskFiles.length ? `本轮任务附件 · ${taskFiles.length} 个文件` : '本轮任务附件 · 未添加' }}</small>
+                </span>
                 <i :class="{ muted: taskFiles.length === 0 }" />
               </div>
-              <button v-if="isDesktop" class="source-card local-workspace" type="button" @click="openLocalWorkspace">
+              <button v-if="embeddedPageContext" class="source-card web-page-source" type="button" @click="openWebBrowser()">
+                <span class="source-icon blue">
+                  <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3a15 15 0 010 18M12 3a15 15 0 000 18" /></svg>
+                </span>
+                <span>
+                  <strong>{{ embeddedPageContext.title || '当前网页' }}</strong>
+                  <small>{{ embeddedPageContext.selectedText ? '持续同步选中文字' : '持续同步页面正文' }}</small>
+                </span>
+                <i />
+              </button>
+              <button v-if="isDesktop" class="source-card local-workspace" type="button" @click="openResourceScope('computer')">
+                <span class="source-icon workspace"><svg viewBox="0 0 24 24"><path d="M3 5h18v12H3zM8 21h8M12 17v4" /></svg></span>
+                <span>
+                  <strong>本地文件目录</strong>
+                  <small :title="computerCurrentPath || '尚未选择目录'">{{ computerCurrentPath || '尚未选择目录' }}</small>
+                </span>
+                <svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6" /></svg>
+              </button>
+              <button v-if="isDesktop" class="source-card local-workspace" type="button" @click="openResourceScope('workspace')">
                 <span class="source-icon workspace"><svg viewBox="0 0 24 24"><path d="M3 7h7l2 2h9v10H3zM3 7V5h7l2 2" /></svg></span>
                 <span><strong>本地工作区</strong><small>{{ workspaceRoot || '尚未选择' }}</small></span>
                 <svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6" /></svg>
               </button>
             </section>
+
+            <section v-else class="resource-explorer" aria-label="文件资源管理器">
+              <div class="resource-toolbar">
+                <div>
+                  <strong>本地文件目录</strong>
+                  <small>{{ resourceSummary }}</small>
+                </div>
+                <div class="resource-toolbar-actions">
+                  <button
+                    type="button"
+                    :class="{ spinning: resourceLoading || workspaceLoading || computerLoading }"
+                    title="刷新资源"
+                    aria-label="刷新资源"
+                    @click="refreshResourceView"
+                  >
+                    <svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 10-2.34 5.66M20 4v7h-7" /></svg>
+                  </button>
+                  <button
+                    v-if="isFileBrowserScope && isDesktop"
+                    type="button"
+                    title="在系统文件管理器中打开当前位置"
+                    aria-label="在系统文件管理器中打开当前位置"
+                    @click="openCurrentInSystem"
+                  >
+                    <svg viewBox="0 0 24 24"><path d="M14 5h5v5M19 5l-8 8M10 5H5v14h14v-5" /></svg>
+                  </button>
+                </div>
+              </div>
+
+              <label class="resource-search">
+                <svg viewBox="0 0 24 24"><path d="M11 18a7 7 0 100-14 7 7 0 000 14zm5-2l5 5" /></svg>
+                <input v-model="resourceSearch" type="search" placeholder="搜索文件、文章或位置" aria-label="搜索资源">
+                <button v-if="resourceSearch" type="button" aria-label="清除搜索" @click="resourceSearch = ''">
+                  <svg viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17" /></svg>
+                </button>
+              </label>
+
+              <div class="resource-scopes" role="tablist" aria-label="资源分类">
+                <button
+                  v-for="scope in resourceScopes"
+                  :key="scope.value"
+                  type="button"
+                  role="tab"
+                  :aria-selected="resourceScope === scope.value"
+                  :class="{ active: resourceScope === scope.value }"
+                  @click="selectResourceScope(scope.value)"
+                >
+                  <span>{{ scope.label }}</span>
+                  <small>{{ scope.count }}</small>
+                </button>
+              </div>
+
+              <div v-if="isFileBrowserScope" class="resource-location">
+                <span><small>当前位置</small><strong :title="resourceLocationPath">{{ resourceLocationPath }}</strong></span>
+                <button v-if="resourceScope === 'computer' && isDesktop" type="button" @click="chooseComputerDirectory">选择</button>
+                <button v-if="resourceScope === 'workspace'" type="button" @click="chooseLocalWorkspace">切换</button>
+              </div>
+
+              <nav v-if="isFileBrowserScope" class="resource-crumbs" aria-label="文件位置">
+                <button
+                  v-for="crumb in resourceBreadcrumbs"
+                  :key="crumb.path"
+                  type="button"
+                  :class="{ active: isCurrentBreadcrumb(crumb.path) }"
+                  @click="openBreadcrumb(crumb.path)"
+                >
+                  {{ crumb.label }}
+                </button>
+              </nav>
+
+              <div v-if="isFileBrowserScope" class="local-access-auto-note">
+                <span class="agent-access-mark">A</span>
+                <span>
+                  <strong>Agent 会在需要时主动申请访问</strong>
+                  <small>无需手动授权。收到路径请求时，你可以选择仅本次任务或以后都允许。</small>
+                </span>
+              </div>
+
+              <div v-if="agentFileRoots.length" class="agent-grants">
+                <span>长期允许</span>
+                <button
+                  v-for="root in agentFileRoots"
+                  :key="root"
+                  type="button"
+                  :title="`${root}（点击移除）`"
+                  :disabled="isTaskActive"
+                  @click="revokeAgentRoot(root)"
+                >
+                  {{ compactPath(root) }}
+                  <svg viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17" /></svg>
+                </button>
+              </div>
+
+              <p v-if="resourceError" class="resource-error">{{ resourceError }}</p>
+              <p v-if="workspaceError && resourceScope === 'workspace'" class="resource-error">{{ workspaceError }}</p>
+              <p v-if="computerError && resourceScope === 'computer'" class="resource-error">{{ computerError }}</p>
+
+              <div
+                class="resource-list"
+                :class="{ loading: resourceLoading || workspaceLoading || computerLoading }"
+                role="list"
+                :aria-busy="resourceLoading || workspaceLoading || computerLoading"
+              >
+                <div v-if="resourceLoading || workspaceLoading || computerLoading" class="resource-empty">
+                  <span class="resource-loader" />
+                  <strong>正在整理资源</strong>
+                  <small>读取文件位置与更新时间</small>
+                </div>
+                <template v-else>
+                  <article
+                    v-for="resource in filteredResources"
+                    :key="resource.id"
+                    class="resource-row"
+                    :class="{ directory: resource.directory }"
+                    role="listitem"
+                  >
+                    <button
+                      class="resource-open"
+                      type="button"
+                      :title="resource.absolutePath || resource.location"
+                      @click="openResource(resource)"
+                    >
+                      <span class="resource-kind" :class="`kind-${resource.kind}`">{{ resourceMark(resource) }}</span>
+                      <span class="resource-copy">
+                        <strong>{{ resource.name }}</strong>
+                        <small class="resource-path" :title="resource.absolutePath || resource.location">
+                          {{ resource.absolutePath || resource.location }}
+                        </small>
+                        <small class="resource-detail">{{ resourceMeta(resource) }}</small>
+                      </span>
+                    </button>
+                    <div class="resource-row-actions">
+                      <button
+                        v-if="(resource.workspacePath || resource.absoluteFilePath) && !resource.directory"
+                        type="button"
+                        title="在文件夹中显示"
+                        aria-label="在文件夹中显示"
+                        @click="revealResource(resource)"
+                      >
+                        <svg viewBox="0 0 24 24"><path d="M4 7h6l2 2h8v10H4zM14 13h4m-2-2v4" /></svg>
+                      </button>
+                      <button
+                        type="button"
+                        :class="{ copied: resourceCopyState === resource.id }"
+                        :title="resourceCopyState === resource.id ? '位置已复制' : '复制位置'"
+                        aria-label="复制资源位置"
+                        @click="copyResourceLocation(resource)"
+                      >
+                        <svg v-if="resourceCopyState === resource.id" viewBox="0 0 24 24"><path d="M5 12l4 4L19 6" /></svg>
+                        <svg v-else viewBox="0 0 24 24"><path d="M9 8h10v12H9zM5 16V4h10" /></svg>
+                      </button>
+                    </div>
+                  </article>
+                </template>
+                <div v-if="!resourceLoading && !workspaceLoading && !computerLoading && !filteredResources.length" class="resource-empty">
+                  <span class="resource-empty-mark">
+                    <svg viewBox="0 0 24 24"><path d="M3 7h7l2 2h9v10H3zM8 14h8" /></svg>
+                  </span>
+                  <strong>{{ resourceSearch ? '没有匹配的资源' : '这个位置还没有文件' }}</strong>
+                  <small>{{ resourceSearch ? '换一个关键词或切换分类' : isFileBrowserScope ? '选择其他文件夹，或检查当前目录的访问权限' : '新的文章、文档或产物会自动进入资源库' }}</small>
+                </div>
+              </div>
+
+              <div class="resource-footer">
+                <span>{{ filteredResources.length }} 个可见项目</span>
+                <span>只读浏览 · 不在应用内删除</span>
+              </div>
+            </section>
           </div>
         </Transition>
 
-        <section class="context-section model-section">
+        <section v-if="contextView === 'output'" class="context-section model-section">
           <div class="context-section-head">
             <span>执行方式</span>
           </div>
@@ -804,7 +1361,7 @@
           </div>
         </section>
 
-        <section class="artifact-preview">
+        <section v-if="contextView === 'output'" class="artifact-preview">
           <div class="artifact-preview-heading">
             <div class="artifact-preview-title">
               <span>任务输出</span>
@@ -870,7 +1427,13 @@
                   </span>
                 </div>
                 <div class="artifact-actions">
-                  <a v-if="safeArtifactLink(selectedArtifact.url)" :href="safeArtifactLink(selectedArtifact.url)" target="_blank" rel="noopener noreferrer">浏览器打开</a>
+                  <button
+                    v-if="safeArtifactLink(selectedArtifact.url)"
+                    type="button"
+                    @click="openArtifactInEmbeddedBrowser(selectedArtifact)"
+                  >
+                    工作台内打开
+                  </button>
                   <a v-if="safeArtifactLink(selectedArtifact.url)" :href="safeArtifactLink(selectedArtifact.url)" :download="selectedArtifact.content">下载文件</a>
                 </div>
                 <p v-if="!safeArtifactLink(selectedArtifact.url)" class="artifact-url-warning">产物地址未通过安全校验，已阻止直接打开。</p>
@@ -907,13 +1470,22 @@
               </div>
           </div>
 
-          <div v-if="pendingConfirmation" class="workflow-confirmation" :class="{ expired: pendingConfirmation.live === false }">
+          <div
+            v-if="pendingConfirmation"
+            class="workflow-confirmation"
+            :class="{ expired: pendingConfirmation.live === false, 'local-permission': pendingLocalAccessAction }"
+          >
             <span class="workflow-confirmation-kicker">
               <i />
-              {{ pendingConfirmation.live === false ? 'CONFIRMATION EXPIRED' : 'APPROVAL REQUIRED' }}
+              {{ pendingConfirmation.live === false ? 'CONFIRMATION EXPIRED' : pendingLocalAccessAction ? 'LOCAL FILE ACCESS' : pendingNoteWriteAction ? 'NOTE WRITE APPROVAL' : 'APPROVAL REQUIRED' }}
             </span>
-            <strong>{{ pendingConfirmation.live === false ? '确认已失效' : '等待您确认写入操作' }}</strong>
-            <p>{{ pendingConfirmation.live === false ? '任务已暂停，请恢复后重新生成确认步骤。' : `即将执行：${pendingConfirmationLabel}` }}</p>
+            <strong>{{ pendingConfirmation.live === false ? '确认已失效' : pendingLocalAccessAction ? 'Agent 请求读取本地文件' : pendingNoteWriteAction ? 'Agent 请求修改笔记' : '等待您确认写入操作' }}</strong>
+            <p v-if="pendingConfirmation.live === false">任务已暂停，请恢复后重新生成确认步骤。</p>
+            <p v-else-if="pendingLocalAccessAction">
+              {{ pendingLocalAccessAction.args?.reason || '需要读取你提到的本地路径，授权范围仅限该文件所在的只读目录。' }}
+            </p>
+            <p v-else-if="pendingNoteWriteAction">允许后，Agent 将按当前 revision 修改这篇笔记。</p>
+            <p v-else>即将执行：{{ pendingConfirmationLabel }}</p>
             <div v-if="pendingConfirmation.live !== false" class="workflow-confirmation-list">
               <div v-for="action in pendingConfirmation.actions" :key="action.callId">
                 <strong>{{ TOOL_NAMES[action.tool] || action.tool }}</strong>
@@ -921,7 +1493,31 @@
               </div>
             </div>
             <div v-if="pendingConfirmation.live !== false" class="workflow-confirmation-actions">
-              <button type="button" class="approve" :disabled="confirmationSaving" @click="resolvePendingConfirmation('approve')">
+              <button
+                v-if="pendingLocalAccessAction || pendingNoteWriteAction"
+                type="button"
+                class="approve"
+                :disabled="confirmationSaving"
+                @click="resolvePendingConfirmation('approve', 'task')"
+              >
+                {{ confirmationSaving ? '处理中...' : (pendingLocalAccessAction ? '仅本次任务' : '仅允许单次') }}
+              </button>
+              <button
+                v-if="pendingLocalAccessAction || pendingNoteWriteAction"
+                type="button"
+                class="approve persistent"
+                :disabled="confirmationSaving"
+                @click="resolvePendingConfirmation('approve', 'always')"
+              >
+                {{ confirmationSaving ? '处理中...' : (pendingLocalAccessAction ? '以后都允许' : '之后不询问') }}
+              </button>
+              <button
+                v-else
+                type="button"
+                class="approve"
+                :disabled="confirmationSaving"
+                @click="resolvePendingConfirmation('approve')"
+              >
                 {{ confirmationSaving ? '处理中...' : '确认执行' }}
               </button>
               <button type="button" :disabled="confirmationSaving" @click="resolvePendingConfirmation('reject')">拒绝</button>
@@ -1004,6 +1600,55 @@
         </div>
       </aside>
     </div>
+
+    <footer v-if="browserOpen || openSections.length > 0" class="workbench-taskbar" aria-label="工作台任务栏">
+      <span class="taskbar-brand">RAY</span>
+      <div
+        v-for="section in openSections"
+        :key="section"
+        class="taskbar-window taskbar-section-window"
+        :class="[
+          `section-${section}`,
+          {
+            active: activeSection === section,
+            minimized: minimizedSections.includes(section),
+          },
+        ]"
+      >
+        <button type="button" class="taskbar-window-main" @click="toggleSectionTask(section)">
+          <span class="taskbar-window-icon">
+            <span v-html="sectionIcon(section)" />
+          </span>
+          <span class="taskbar-window-copy">
+            <strong>{{ sectionLabel(section) }}</strong>
+            <small>{{ sectionTaskbarSummary(section) }}</small>
+          </span>
+          <span v-if="section === 'overview' && sessionId && taskEvents.length" class="taskbar-task-progress" :class="`tone-${taskStatus}`">
+            <i :style="{ width: `${workflowProgress}%` }" />
+          </span>
+          <span v-if="section === 'overview' && isTaskActive" class="taskbar-loading" />
+        </button>
+        <button type="button" class="taskbar-window-close" title="关闭窗口" @click.stop="closeSection(section)">
+          <svg viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17" /></svg>
+        </button>
+      </div>
+      <div class="taskbar-window" :class="{ active: !browserMinimized, minimized: browserMinimized }">
+        <button type="button" class="taskbar-window-main" @click="toggleBrowserTask">
+          <span class="taskbar-window-icon">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3a15 15 0 010 18M12 3a15 15 0 000 18" /></svg>
+          </span>
+          <span class="taskbar-window-copy">
+            <strong>{{ browserState.title || '网页' }}</strong>
+            <small>{{ browserState.tabs.length }} 个标签 · {{ browserMinimized ? '已最小化' : browserLoading ? '正在加载' : browserState.url || '内置浏览器' }}</small>
+          </span>
+          <span v-if="browserLoading" class="taskbar-loading" />
+        </button>
+        <button type="button" class="taskbar-window-close" title="关闭网页" @click="closeWebBrowser">
+          <svg viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17" /></svg>
+        </button>
+      </div>
+      <span class="taskbar-hint">点击当前窗口最小化，点击其他窗口恢复</span>
+    </footer>
 
     <Teleport to="body">
       <Transition name="workflow-canvas">
@@ -1201,16 +1846,28 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
-import { getAvatarUrl, getToken, getUser, setUser } from '@lib/auth';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
+import { clearAuth, getAvatarUrl, getToken, getUser, getUserType, setUser } from '@lib/auth';
+import { AUTH_CHANGED_EVENT } from '@lib/authEvents';
 import { normalizeAgentMarkdown, wrapMarkdownTables } from '@lib/agentMarkdown.mjs';
 import { artifactFromToolResult } from '@lib/artifactResults.mjs';
 import { snapshotConfirmation } from '@lib/confirmationState.mjs';
 import { normalizeHtmlContrast } from '@lib/contentContrast.mjs';
+import {
+  closeWindow,
+  minimizeWindow,
+  openWindow,
+  restoreWindow,
+} from '@lib/workbenchWindows.js';
 import { fetchEventSource } from '@microsoft/fetch-event-source';
 import DOMPurify from 'dompurify';
 import { marked } from 'marked';
 import { TOOL_NAMES } from '@lib/toolNames';
+import UserApiKeyManager from './UserApiKeyManager.vue';
+import AuthClient from './AuthClient.vue';
+import WorkbenchAppearanceSettings from './WorkbenchAppearanceSettings.vue';
+import WorkbenchAssetHub from './WorkbenchAssetHub.vue';
+import WorkbenchNotes from './WorkbenchNotes.vue';
 
 interface SessionItem {
   id: string;
@@ -1222,6 +1879,11 @@ type TaskStatus = 'idle' | 'connecting' | 'running' | 'waiting_confirmation' | '
 type TaskEventType = 'user' | 'thinking' | 'tool' | 'confirmation' | 'text' | 'artifact' | 'error';
 type AgentMode = 'readonly' | 'plan' | 'execute';
 type ContextPanelMode = 'preview' | 'workflow';
+type ContextView = 'output' | 'resources';
+type ResourceScope = 'computer' | 'workspace' | 'articles' | 'knowledge' | 'task' | 'output';
+type WorkspaceSection = 'overview' | 'articles' | 'notes' | 'assets' | 'profile' | 'secrets';
+type ActiveSection = WorkspaceSection | 'desktop';
+type AssetWorkspace = 'capabilities' | 'materials' | 'templates' | 'presets';
 type WorkflowNodeStatus = 'running' | 'waiting' | 'done' | 'error' | 'cancelled';
 type WorkflowStageKind = 'intent' | 'analysis' | 'tools' | 'confirmation' | 'response' | 'artifact' | 'error';
 
@@ -1289,6 +1951,32 @@ interface PendingConfirmation {
   live?: boolean;
 }
 
+interface EmbeddedBrowserTab {
+  id: string;
+  active: boolean;
+  url: string;
+  title: string;
+  loading: boolean;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  error?: string;
+}
+
+interface EmbeddedBrowserState extends Omit<EmbeddedBrowserTab, 'active'> {
+  open: boolean;
+  activeTabId: string;
+  tabs: EmbeddedBrowserTab[];
+}
+
+interface EmbeddedPageContext {
+  url: string;
+  title: string;
+  selectedText: string;
+  text: string;
+  truncated: boolean;
+  attachedAt: number;
+}
+
 type CapabilityKind = 'skill' | 'mcp' | 'prompt';
 
 interface CapabilityItem {
@@ -1303,9 +1991,14 @@ interface CapabilityItem {
   triggers: string[];
   tools: string[];
   links: string[];
+  mapping_suggestions?: {
+    tools?: string[];
+  };
+  mapping_warning?: string;
   content: string;
   config: Record<string, any>;
   metadata: Record<string, any>;
+  can_edit?: boolean;
 }
 
 type CapabilityFilter = 'all' | CapabilityKind;
@@ -1342,19 +2035,130 @@ interface BlogArticle {
   publishedAt?: string;
 }
 
+interface ResourceRoot {
+  id: Exclude<ResourceScope, 'all' | 'workspace'>;
+  label: string;
+  kind: 'database' | 'directory';
+  location: string;
+  absolutePath?: string | null;
+  count: number;
+}
+
+interface ManagedResource {
+  id: string;
+  rootId: ResourceScope;
+  name: string;
+  location: string;
+  absolutePath?: string | null;
+  storageName?: string;
+  url?: string;
+  kind: string;
+  extension?: string;
+  sizeBytes?: number;
+  modifiedAt?: string;
+  detail?: string;
+  articleId?: string | null;
+  status?: number | null;
+  workspacePath?: string;
+  absoluteFilePath?: string;
+  directory?: boolean;
+}
+
+interface WorkspaceEntry {
+  name: string;
+  path: string;
+  directory: boolean;
+  size: number;
+  modifiedAt?: string;
+}
+
+interface FileSystemEntry extends WorkspaceEntry {
+  path: string;
+}
+
+interface FileSystemLocation {
+  name: string;
+  path: string;
+  kind: string;
+}
+
+interface FileSystemRoots {
+  locations: FileSystemLocation[];
+  drives: FileSystemLocation[];
+}
+
+interface FileSystemDirectory {
+  path: string;
+  parent: string | null;
+  entries: FileSystemEntry[];
+  truncated: boolean;
+}
+
 const sessions = ref<SessionItem[]>([]);
 const loadingSessions = ref(false);
 const loggedIn = ref(false);
-const activeSection = ref('overview');
+const authReady = ref(false);
+const authError = ref('');
+const authEpoch = ref(0);
+const activeSection = ref<ActiveSection>('overview');
+const openSections = ref<WorkspaceSection[]>(['overview']);
+const minimizedSections = ref<WorkspaceSection[]>([]);
 const draft = ref('');
 const attachedFiles = ref<File[]>([]);
 const taskFiles = ref<{ name: string; url: string }[]>([]);
 const navOpen = ref(false);
 const contextOpen = ref(false);
 const contextSourcesOpen = ref(true);
+const contextView = ref<ContextView>('output');
+const resourceScope = ref<ResourceScope>('computer');
+const resourceSearch = ref('');
+const resourceRoots = ref<ResourceRoot[]>([]);
+const managedResources = ref<ManagedResource[]>([]);
+const resourceLoading = ref(false);
+const resourceError = ref('');
+const resourceLoaded = ref(false);
+const resourceCopyState = ref('');
+const workspaceEntries = ref<WorkspaceEntry[]>([]);
+const workspaceCurrentPath = ref('');
+const workspaceLoading = ref(false);
+const workspaceError = ref('');
+const workspaceRootCount = ref(0);
+const computerRoots = ref<FileSystemRoots>({ locations: [], drives: [] });
+const computerLocations = ref<FileSystemLocation[]>([]);
+const computerEntries = ref<FileSystemEntry[]>([]);
+const computerCurrentPath = ref('');
+const computerParentPath = ref<string | null>(null);
+const computerLoading = ref(false);
+const computerError = ref('');
+const computerTruncated = ref(false);
+const computerRootsLoaded = ref(false);
+const agentFileRoots = ref<string[]>([]);
 const composerComposing = ref(false);
 const blogOpen = ref(false);
 const blogUrl = ref('/');
+const browserOpen = ref(false);
+const browserMinimized = ref(false);
+const browserAddress = ref('https://www.bing.com');
+const browserLoading = ref(false);
+const browserError = ref('');
+const browserState = ref<EmbeddedBrowserState>({
+  open: false,
+  activeTabId: '',
+  tabs: [],
+  url: '',
+  title: '',
+  loading: false,
+  canGoBack: false,
+  canGoForward: false,
+});
+const embeddedPageContext = ref<EmbeddedPageContext | null>(null);
+const browserAttaching = ref(false);
+const browserMessage = ref('');
+const materialSaving = ref(false);
+const leftSidebarCollapsed = ref(localStorage.getItem('workbench:left-sidebar-collapsed') === '1');
+const rightSidebarCollapsed = ref(localStorage.getItem('workbench:right-sidebar-collapsed') === '1');
+const workbenchMainRef = ref<HTMLElement>();
+const browserViewportRef = ref<HTMLElement>();
 const composerRef = ref<HTMLTextAreaElement>();
 const taskFeedRef = ref<HTMLElement>();
 const workflowCloseRef = ref<HTMLButtonElement>();
@@ -1370,12 +2174,43 @@ const streamCtrl = ref<AbortController | null>(null);
 const desktopBridge = (window as any).desktop as {
   isElectron?: boolean;
   getInfo?: () => Promise<{ appVersion?: string }>;
+  minimizeWindow?: () => Promise<boolean>;
+  toggleMaximizeWindow?: () => Promise<boolean>;
+  closeWindow?: () => Promise<boolean>;
+  focusRenderer?: () => Promise<boolean>;
+  isWindowMaximized?: () => Promise<{ maximized: boolean; fullscreen?: boolean }>;
+  onWindowState?: (callback: (state: { maximized: boolean; fullscreen?: boolean }) => void) => () => void;
+  openBrowser?: (url: string, bounds: { x: number; y: number; width: number; height: number }) => Promise<EmbeddedBrowserState>;
+  newBrowserTab?: (url: string, bounds: { x: number; y: number; width: number; height: number }) => Promise<EmbeddedBrowserState>;
+  activateBrowserTab?: (tabId: string, bounds: { x: number; y: number; width: number; height: number }) => Promise<EmbeddedBrowserState>;
+  closeBrowserTab?: (tabId: string) => Promise<EmbeddedBrowserState>;
+  showBrowser?: (bounds: { x: number; y: number; width: number; height: number }) => Promise<EmbeddedBrowserState>;
+  hideBrowser?: () => Promise<boolean>;
+  setBrowserBounds?: (bounds: { x: number; y: number; width: number; height: number }) => Promise<boolean>;
+  closeBrowser?: () => Promise<boolean>;
+  navigateBrowser?: (url: string) => Promise<EmbeddedBrowserState>;
+  browserBack?: () => Promise<boolean>;
+  browserForward?: () => Promise<boolean>;
+  browserReload?: () => Promise<boolean>;
+  browserStop?: () => Promise<boolean>;
+  getBrowserState?: () => Promise<EmbeddedBrowserState>;
+  captureBrowserContext?: () => Promise<Omit<EmbeddedPageContext, 'attachedAt'>>;
+  onBrowserState?: (callback: (state: EmbeddedBrowserState) => void) => () => void;
   getWorkspace?: () => Promise<string>;
   chooseWorkspace?: () => Promise<string | null>;
+  getFileSystemRoots?: () => Promise<FileSystemRoots>;
+  chooseFileSystemDirectory?: () => Promise<string | null>;
+  listFileSystem?: (absolutePath: string) => Promise<FileSystemDirectory>;
+  openPath?: (absolutePath: string) => Promise<string>;
+  revealPath?: (absolutePath: string) => Promise<boolean>;
+  listWorkspace?: (relativePath?: string) => Promise<WorkspaceEntry[]>;
+  openFile?: (relativePath: string) => Promise<string>;
+  revealFile?: (relativePath: string) => Promise<boolean>;
   openWorkspace?: () => Promise<string>;
 } | undefined;
 const isDesktop = ref(!!desktopBridge?.isElectron);
 const desktopVersion = ref('');
+const windowMaximized = ref(false);
 const workspaceRoot = ref('');
 const agentMode = ref<AgentMode>('plan');
 const defaultAgentMode = ref<AgentMode>('plan');
@@ -1396,6 +2231,16 @@ const capabilityError = ref('');
 const capabilityMessage = ref('');
 const capabilityDetail = ref<CapabilityItem | null>(null);
 const capabilityImportOpen = ref(false);
+const capabilityPermissionNotice = ref(false);
+const capabilityEditor = ref<CapabilityItem | null>(null);
+const capabilityEditorContent = ref('');
+const capabilityEditorCategory = ref('');
+const capabilityEditorTools = ref('');
+const capabilityEditorTriggers = ref('');
+const capabilityEditorLinks = ref('');
+const capabilityEditorSaving = ref(false);
+const capabilityEditorRestoring = ref(false);
+const capabilityEditorError = ref('');
 const capabilityImportSaving = ref(false);
 const capabilityImportError = ref('');
 const capabilityImportInspecting = ref(false);
@@ -1409,6 +2254,15 @@ const capabilityImportForm = ref<CapabilityImportForm>({
   description: '',
   content: '',
 });
+const assetWorkspace = ref<AssetWorkspace>('capabilities');
+const assetHubRevision = ref(0);
+const assetRefreshing = ref(false);
+const assetWorkspaceTabs: { key: AssetWorkspace; label: string; caption: string }[] = [
+  { key: 'capabilities', label: '能力库', caption: 'Prompt / Skill / MCP' },
+  { key: 'materials', label: '网页素材', caption: '已收藏正文' },
+  { key: 'templates', label: '交付模板', caption: 'Word / PPT' },
+  { key: 'presets', label: 'Agent 预设', caption: '迁移与恢复' },
+];
 const blogArticles = ref<BlogArticle[]>([]);
 const articleTotal = ref(0);
 const articleLoading = ref(false);
@@ -1439,13 +2293,447 @@ const settingsForm = ref({
   bio: '',
 });
 let eventSequence = 0;
+let savedTaskFeedScrollTop = 0;
 let articlePollTimer: number | null = null;
 let workflowTrigger: HTMLElement | null = null;
+let resourceCopyTimer: number | null = null;
+let removeWindowStateListener: (() => void) | null = null;
+let removeBrowserStateListener: (() => void) | null = null;
+let browserResizeObserver: ResizeObserver | null = null;
+let introAnimationToken = 0;
+let introMotionQuery: MediaQueryList | null = null;
+let authRefreshTimer: number | null = null;
+let authRequestSequence = 0;
+let authRevalidationPending = false;
+let lastValidatedToken = '';
 
 const displayName = computed(() => user.value?.nickname || user.value?.username || '访客');
+const isAdmin = computed(() => getUserType(user.value) === 2);
 const userInitial = computed(() => displayName.value.slice(0, 1).toUpperCase());
 const userAvatarUrl = computed(() => getAvatarUrl(user.value?.avatar));
 const agentAvatarStorageKey = computed(() => `workbench:agentAvatar:${user.value?.id || 'guest'}`);
+
+function resetUserScopedState() {
+  streamCtrl.value?.abort();
+  streamCtrl.value = null;
+  sessionId.value = null;
+  taskEvents.value = [];
+  taskTitle.value = '';
+  taskStatus.value = 'idle';
+  taskFeedFollowing.value = true;
+  taskFiles.value = [];
+  attachedFiles.value = [];
+  pendingConfirmation.value = null;
+  confirmationSaving.value = false;
+  resumeNextRequest.value = false;
+  agentFileRoots.value = [];
+  openSections.value = ['overview'];
+  minimizedSections.value = [];
+  sessions.value = [];
+  capabilities.value = [];
+  capabilityDetail.value = null;
+  capabilityImportOpen.value = false;
+  capabilityPermissionNotice.value = false;
+  capabilityEditor.value = null;
+  capabilityEditorContent.value = '';
+  capabilityEditorError.value = '';
+  assetWorkspace.value = 'capabilities';
+  managedResources.value = [];
+  resourceLoaded.value = false;
+  resourceError.value = '';
+  workspaceEntries.value = [];
+  workspaceCurrentPath.value = '';
+  workspaceError.value = '';
+  computerEntries.value = [];
+  computerCurrentPath.value = '';
+  computerParentPath.value = null;
+  computerError.value = '';
+  blogOpen.value = false;
+  browserOpen.value = false;
+  browserMinimized.value = false;
+  embeddedPageContext.value = null;
+  browserMessage.value = '';
+  void desktopBridge?.closeBrowser?.().catch(() => {});
+  activeSection.value = 'overview';
+  selectedArtifactId.value = null;
+  workflowExpanded.value = false;
+  selectedWorkflowNodeId.value = null;
+  eventSequence = 0;
+  nextTick(resizeComposer);
+}
+
+function applyAuthenticatedUser(nextUser: any) {
+  user.value = nextUser;
+  setUser(nextUser);
+  settingsForm.value = {
+    nickname: nextUser?.nickname || '',
+    email: nextUser?.email || '',
+    phone: nextUser?.phone || '',
+    bio: nextUser?.bio || '',
+  };
+  agentAvatar.value = localStorage.getItem(agentAvatarStorageKey.value) || '';
+}
+
+function invalidateAuthentication() {
+  authRequestSequence += 1;
+  authEpoch.value += 1;
+  lastValidatedToken = '';
+  clearAuth();
+  resetUserScopedState();
+  user.value = null;
+  settingsForm.value = { nickname: '', email: '', phone: '', bio: '' };
+  agentAvatar.value = '';
+  loggedIn.value = false;
+  authReady.value = true;
+  authError.value = '';
+}
+
+async function refreshAuthentication(force = false) {
+  const token = getToken();
+  if (!token) {
+    invalidateAuthentication();
+    return false;
+  }
+  if (!force && loggedIn.value && token === lastValidatedToken) return true;
+
+  const requestId = ++authRequestSequence;
+  authError.value = '';
+  if (!authReady.value || token !== lastValidatedToken) authReady.value = false;
+
+  try {
+    const response = await fetch('/api/user/current', {
+      headers: { token },
+      cache: 'no-store',
+    });
+    if (requestId !== authRequestSequence || token !== getToken()) return false;
+    if (response.status === 401) {
+      invalidateAuthentication();
+      return false;
+    }
+    const payload = await response.json();
+    if (!response.ok || payload.code !== '200' || !payload.data) {
+      throw new Error(payload.detail || payload.msg || '无法验证当前账号');
+    }
+
+    const nextUser = payload.data;
+    const identityChanged = String(nextUser.id) !== String(user.value?.id || '')
+      || token !== lastValidatedToken;
+    if (identityChanged) {
+      authEpoch.value += 1;
+      resetUserScopedState();
+    }
+    applyAuthenticatedUser(nextUser);
+    loggedIn.value = true;
+    if (isAdmin.value) void fetchLocalFileGrants();
+    authReady.value = true;
+    lastValidatedToken = token;
+    await fetchSessions(authEpoch.value);
+    return true;
+  } catch (error) {
+    if (requestId !== authRequestSequence) return false;
+    loggedIn.value = false;
+    authReady.value = true;
+    authError.value = error instanceof Error ? error.message : '账号状态验证失败';
+    return false;
+  }
+}
+
+function requestAuthenticationRevalidation() {
+  if (authRevalidationPending) return;
+  authRevalidationPending = true;
+  void refreshAuthentication(true).finally(() => {
+    authRevalidationPending = false;
+  });
+}
+
+function scheduleAuthenticationRefresh() {
+  if (authRefreshTimer !== null) window.clearTimeout(authRefreshTimer);
+  authRefreshTimer = window.setTimeout(() => {
+    authRefreshTimer = null;
+    void refreshAuthentication(true);
+  }, 110);
+}
+
+function handleStorageChange(event: StorageEvent) {
+  if (event.key === 'token' || event.key === 'userInfo' || event.key === null) {
+    scheduleAuthenticationRefresh();
+  }
+}
+
+function handleWindowFocus() {
+  if (getToken() !== lastValidatedToken) scheduleAuthenticationRefresh();
+}
+
+function handleWindowResize() {
+  resizeComposer();
+  void syncBrowserBounds();
+}
+
+function switchAccount() {
+  invalidateAuthentication();
+}
+
+function currentBrowserBounds() {
+  const rect = browserViewportRef.value?.getBoundingClientRect();
+  if (!rect) return null;
+  return {
+    x: Math.round(rect.left),
+    y: Math.round(rect.top),
+    width: Math.max(1, Math.round(rect.width)),
+    height: Math.max(1, Math.round(rect.height)),
+  };
+}
+
+async function syncBrowserBounds() {
+  if (!browserOpen.value || browserMinimized.value || !isDesktop.value) return false;
+  const bounds = currentBrowserBounds();
+  if (!bounds) return false;
+  return Boolean(await desktopBridge?.setBrowserBounds?.(bounds));
+}
+
+async function toggleLeftSidebar() {
+  leftSidebarCollapsed.value = !leftSidebarCollapsed.value;
+  localStorage.setItem('workbench:left-sidebar-collapsed', leftSidebarCollapsed.value ? '1' : '0');
+  await nextTick();
+  resizeComposer();
+  window.setTimeout(() => void syncBrowserBounds(), 220);
+}
+
+async function toggleRightSidebar() {
+  rightSidebarCollapsed.value = !rightSidebarCollapsed.value;
+  localStorage.setItem('workbench:right-sidebar-collapsed', rightSidebarCollapsed.value ? '1' : '0');
+  if (rightSidebarCollapsed.value) contextOpen.value = false;
+  await nextTick();
+  resizeComposer();
+  window.setTimeout(() => void syncBrowserBounds(), 220);
+}
+
+function observeBrowserViewport() {
+  browserResizeObserver?.disconnect();
+  if (!browserViewportRef.value || typeof ResizeObserver === 'undefined') return;
+  browserResizeObserver = new ResizeObserver(() => {
+    void syncBrowserBounds();
+  });
+  browserResizeObserver.observe(browserViewportRef.value);
+}
+
+async function openWebBrowser(initialUrl = browserAddress.value) {
+  if (!isDesktop.value || !desktopBridge?.openBrowser) {
+    browserMessage.value = '内嵌浏览器仅在桌面版可用';
+    return;
+  }
+  if (browserOpen.value) {
+    if (browserMinimized.value) {
+      await restoreWebBrowser();
+      return;
+    }
+    await syncBrowserBounds();
+    return;
+  }
+  browserMessage.value = '';
+  browserError.value = '';
+  browserOpen.value = true;
+  browserMinimized.value = false;
+  await nextTick();
+  observeBrowserViewport();
+  const bounds = currentBrowserBounds();
+  if (!bounds) throw new Error('无法计算网页显示区域');
+  browserLoading.value = true;
+  try {
+    browserState.value = await desktopBridge.openBrowser(initialUrl, bounds);
+    browserAddress.value = browserState.value.url || initialUrl;
+  } catch (error) {
+    browserError.value = error instanceof Error ? error.message : '网页打开失败';
+    browserLoading.value = false;
+  }
+}
+
+async function navigateEmbeddedBrowser() {
+  browserMessage.value = '';
+  browserError.value = '';
+  browserLoading.value = true;
+  try {
+    browserState.value = await desktopBridge?.navigateBrowser?.(browserAddress.value)
+      || browserState.value;
+    browserAddress.value = browserState.value.url || browserAddress.value;
+  } catch (error) {
+    browserError.value = error instanceof Error ? error.message : '网页加载失败';
+  } finally {
+    browserLoading.value = false;
+  }
+}
+
+async function createBrowserTab() {
+  if (!desktopBridge?.newBrowserTab) return;
+  browserOpen.value = true;
+  browserMinimized.value = false;
+  await nextTick();
+  observeBrowserViewport();
+  const bounds = currentBrowserBounds();
+  if (!bounds) return;
+  browserState.value = await desktopBridge.newBrowserTab('https://www.bing.com', bounds);
+  browserAddress.value = browserState.value.url || 'https://www.bing.com';
+  browserError.value = '';
+  browserMessage.value = '';
+}
+
+async function activateBrowserTab(tabId: string) {
+  if (!desktopBridge?.activateBrowserTab || tabId === browserState.value.activeTabId) return;
+  browserMinimized.value = false;
+  await nextTick();
+  observeBrowserViewport();
+  const bounds = currentBrowserBounds();
+  if (!bounds) return;
+  browserState.value = await desktopBridge.activateBrowserTab(tabId, bounds);
+  browserAddress.value = browserState.value.url;
+  browserError.value = browserState.value.error || '';
+}
+
+async function closeBrowserTab(tabId: string) {
+  if (!desktopBridge?.closeBrowserTab) return;
+  browserState.value = await desktopBridge.closeBrowserTab(tabId);
+  if (browserState.value.tabs.length === 0) {
+    browserOpen.value = false;
+    browserMinimized.value = false;
+    browserResizeObserver?.disconnect();
+    browserResizeObserver = null;
+    return;
+  }
+  browserMinimized.value = false;
+  await nextTick();
+  observeBrowserViewport();
+  await syncBrowserBounds();
+  browserAddress.value = browserState.value.url;
+  browserError.value = browserState.value.error || '';
+}
+
+async function closeWebBrowser() {
+  browserMinimized.value = false;
+  browserOpen.value = false;
+  browserResizeObserver?.disconnect();
+  browserResizeObserver = null;
+  await desktopBridge?.closeBrowser?.().catch(() => {});
+}
+
+async function minimizeWebBrowser() {
+  if (!browserOpen.value || browserMinimized.value) return;
+  browserMinimized.value = true;
+  browserResizeObserver?.disconnect();
+  browserResizeObserver = null;
+  await desktopBridge?.hideBrowser?.().catch(() => {});
+}
+
+async function restoreWebBrowser() {
+  if (!browserOpen.value) return;
+  browserMinimized.value = false;
+  await nextTick();
+  observeBrowserViewport();
+  const bounds = currentBrowserBounds();
+  if (!bounds) return;
+  browserState.value = await desktopBridge?.showBrowser?.(bounds) || browserState.value;
+}
+
+async function toggleBrowserTask() {
+  if (!browserOpen.value) {
+    await openWebBrowser();
+    return;
+  }
+  if (browserMinimized.value) await restoreWebBrowser();
+  else await minimizeWebBrowser();
+}
+
+async function attachEmbeddedPageToAgent() {
+  if (!desktopBridge?.captureBrowserContext || browserAttaching.value) return;
+  browserAttaching.value = true;
+  browserMessage.value = '';
+  try {
+    const captured = await desktopBridge.captureBrowserContext();
+    if (!captured?.text && !captured?.selectedText) {
+      throw new Error('当前页面没有可读取的文字内容');
+    }
+    embeddedPageContext.value = {
+      ...captured,
+      text: String(captured.text || '').slice(0, 40000),
+      selectedText: String(captured.selectedText || '').slice(0, 12000),
+      attachedAt: Date.now(),
+    };
+    browserMessage.value = '当前网页已附加；后续发送任务会自动同步最新内容';
+  } catch (error) {
+    browserError.value = error instanceof Error ? error.message : '网页内容读取失败';
+  } finally {
+    browserAttaching.value = false;
+  }
+}
+
+async function saveEmbeddedPageMaterial() {
+  if (!desktopBridge?.captureBrowserContext || materialSaving.value) return;
+  materialSaving.value = true;
+  browserMessage.value = '';
+  browserError.value = '';
+  try {
+    const captured = await desktopBridge.captureBrowserContext();
+    if (!captured?.text && !captured?.selectedText) {
+      throw new Error('当前页面没有可保存的文字内容');
+    }
+    const response = await fetch('/api/workbench/materials/web', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        token: getToken() || '',
+      },
+      body: JSON.stringify({
+        title: captured.title || captured.url,
+        url: captured.url,
+        content: String(captured.text || '').slice(0, 80000),
+        selected_text: String(captured.selectedText || '').slice(0, 20000),
+        tags: ['网页收藏'],
+      }),
+    });
+    const payload = await response.json();
+    if (!response.ok || payload.code !== '200') {
+      throw new Error(payload.detail || payload.msg || '网页素材保存失败');
+    }
+    browserMessage.value = payload.msg || '网页素材已保存';
+    if (activeSection.value === 'assets' && assetWorkspace.value === 'materials') {
+      assetHubRevision.value += 1;
+    }
+  } catch (error) {
+    browserError.value = error instanceof Error ? error.message : '网页素材保存失败';
+  } finally {
+    materialSaving.value = false;
+  }
+}
+
+async function refreshEmbeddedPageContextForTask() {
+  if (!embeddedPageContext.value || !desktopBridge?.captureBrowserContext) return;
+  try {
+    const captured = await desktopBridge.captureBrowserContext();
+    if (!captured || (!captured.text && !captured.selectedText)) return;
+    embeddedPageContext.value = {
+      ...captured,
+      text: String(captured.text || '').slice(0, 40000),
+      selectedText: String(captured.selectedText || '').slice(0, 12000),
+      attachedAt: Date.now(),
+    };
+  } catch {
+    // Keep the last valid snapshot if the current page is still loading.
+  }
+}
+
+function removeEmbeddedPageContext() {
+  embeddedPageContext.value = null;
+  browserMessage.value = '';
+}
+
+function handleBrowserState(next: EmbeddedBrowserState) {
+  browserState.value = next;
+  browserLoading.value = Boolean(next.loading);
+  browserError.value = next.error || '';
+  if (next.url && document.activeElement?.tagName !== 'INPUT') {
+    browserAddress.value = next.url;
+  }
+}
+
 const isRunning = computed(() => taskStatus.value === 'connecting' || taskStatus.value === 'running');
 const isTaskActive = computed(() => (
   isRunning.value || taskStatus.value === 'waiting_confirmation'
@@ -1455,6 +2743,16 @@ const pendingConfirmationLabel = computed(() => (
   pendingConfirmation.value?.actions
     .map(action => TOOL_NAMES[action.tool] || action.tool)
     .join('、') || '写入操作'
+));
+const pendingLocalAccessAction = computed(() => (
+  pendingConfirmation.value?.actions.find(
+    action => action.tool === 'request_local_file_access',
+  ) || null
+));
+const pendingNoteWriteAction = computed(() => (
+  pendingConfirmation.value?.actions.find(
+    action => action.tool === 'patch_note',
+  ) || null
 ));
 const canResumeTask = computed(() => (
   !!sessionId.value && (taskStatus.value === 'paused' || taskStatus.value === 'error')
@@ -1697,19 +2995,216 @@ const filteredBlogArticles = computed(() => {
 });
 const filteredCapabilities = computed(() => {
   const query = capabilitySearch.value.toLowerCase();
-  return capabilities.value.filter(capability => {
-    if (capabilityKind.value !== 'all' && capability.kind !== capabilityKind.value) return false;
-    if (capabilityCategory.value !== '全部' && capability.category !== capabilityCategory.value) return false;
-    if (!query) return true;
-    return [
-      capability.name,
-      capability.description,
-      capability.category,
-      ...capability.triggers,
-      ...capability.tools,
-    ].some(value => value.toLowerCase().includes(query));
-  });
+  return capabilities.value
+    .filter(capability => {
+      if (capabilityKind.value !== 'all' && capability.kind !== capabilityKind.value) return false;
+      if (capabilityCategory.value !== '全部' && capability.category !== capabilityCategory.value) return false;
+      if (!query) return true;
+      return [
+        capability.name,
+        capability.description,
+        capability.category,
+        ...capability.triggers,
+        ...capability.tools,
+      ].some(value => value.toLowerCase().includes(query));
+    })
+    .sort((left, right) => (
+      Number(right.status === 'review') - Number(left.status === 'review')
+    ));
 });
+const reviewCapabilityCount = computed(
+  () => capabilities.value.filter(capability => capability.status === 'review').length,
+);
+const assetWorkspaceTitle = computed(() => ({
+  capabilities: '能力资产库',
+  materials: '网页素材',
+  templates: '交付模板',
+  presets: 'Agent 预设',
+}[assetWorkspace.value]));
+const assetWorkspaceDescription = computed(() => ({
+  capabilities: '集中查看 Agent 的 Skill、MCP 与 Prompt，保留触发词、工具映射和原始内容。',
+  materials: '保存你真正读过的网页段落，检索后直接带进任务，减少重复查找与复制。',
+  templates: '为 Word 与演示文稿选择稳定的交付版式，并让 Agent 按同一套结构生成。',
+  presets: '安全迁移可编辑的 Agent 能力与偏好；密钥、凭据和会话记录不会进入预设。',
+}[assetWorkspace.value]));
+const workspaceResources = computed<ManagedResource[]>(() => workspaceEntries.value.map(entry => ({
+  id: `workspace:${entry.path || entry.name}`,
+  rootId: 'workspace',
+  name: entry.name,
+  location: workspaceFullPath(entry.path),
+  absolutePath: workspaceFullPath(entry.path),
+  kind: entry.directory ? 'directory' : workspaceFileKind(entry.name),
+  extension: entry.directory ? '' : entry.name.split('.').pop()?.toLowerCase() || '',
+  sizeBytes: entry.size,
+  modifiedAt: entry.modifiedAt,
+  detail: entry.directory ? '文件夹' : '本地工作区',
+  workspacePath: entry.path,
+  directory: entry.directory,
+})));
+const computerResources = computed<ManagedResource[]>(() => computerEntries.value.map(entry => ({
+  id: `computer:${entry.path}`,
+  rootId: 'computer',
+  name: entry.name,
+  location: entry.path,
+  absolutePath: entry.path,
+  absoluteFilePath: entry.path,
+  kind: entry.directory ? 'directory' : workspaceFileKind(entry.name),
+  extension: entry.directory ? '' : entry.name.split('.').pop()?.toLowerCase() || '',
+  sizeBytes: entry.size,
+  modifiedAt: entry.modifiedAt,
+  detail: entry.directory ? '文件夹' : '本地文件目录',
+  directory: entry.directory,
+})));
+const computerRootResources = computed<ManagedResource[]>(() => {
+  const seen = new Set<string>();
+  return [...computerLocations.value, ...computerRoots.value.drives]
+    .filter(location => {
+      const key = normalizeComparablePath(location.path);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .map(location => ({
+      id: `computer-root:${location.path}`,
+      rootId: 'computer',
+      name: location.name,
+      location: location.path,
+      absolutePath: location.path,
+      absoluteFilePath: location.path,
+      kind: location.kind === 'drive' || location.kind === 'system-drive' ? 'drive' : 'location',
+      detail: location.kind === 'home' ? '用户目录' : location.kind.includes('drive') ? '本机磁盘' : '常用位置',
+      directory: true,
+    }));
+});
+const isFileBrowserScope = computed(() => (
+  resourceScope.value === 'computer' || resourceScope.value === 'workspace'
+));
+const resourceCounts = computed<Record<ResourceScope, number>>(() => {
+  const countFor = (id: 'articles' | 'knowledge' | 'task' | 'output') => (
+    resourceRoots.value.find(root => root.id === id)?.count || 0
+  );
+  const articles = countFor('articles');
+  const knowledge = countFor('knowledge');
+  const task = countFor('task');
+  const output = countFor('output');
+  const workspace = workspaceRootCount.value;
+  return {
+    computer: computerRootResources.value.length,
+    articles,
+    knowledge,
+    task,
+    output,
+    workspace,
+  };
+});
+const resourceScopes = computed(() => [
+  { value: 'computer' as ResourceScope, label: '本地目录', count: resourceCounts.value.computer },
+  { value: 'workspace' as ResourceScope, label: '工作区', count: resourceCounts.value.workspace },
+  { value: 'articles' as ResourceScope, label: '文章', count: resourceCounts.value.articles },
+  { value: 'knowledge' as ResourceScope, label: '知识库', count: resourceCounts.value.knowledge },
+  { value: 'task' as ResourceScope, label: '附件', count: resourceCounts.value.task },
+  { value: 'output' as ResourceScope, label: '输出', count: resourceCounts.value.output },
+]);
+const filteredResources = computed(() => {
+  let source: ManagedResource[];
+  if (resourceScope.value === 'computer') {
+    source = computerCurrentPath.value ? computerResources.value : computerRootResources.value;
+  } else if (resourceScope.value === 'workspace') {
+    source = workspaceResources.value;
+  } else {
+    source = managedResources.value.filter(resource => resource.rootId === resourceScope.value);
+  }
+  const query = resourceSearch.value.trim().toLowerCase();
+  if (!query) return source;
+  return source.filter(resource => [
+    resource.name,
+    resource.location,
+    resource.absolutePath || '',
+    resource.detail || '',
+    resource.extension || '',
+  ].some(value => value.toLowerCase().includes(query)));
+});
+const resourceSummary = computed(() => (
+  resourceLoading.value || computerLoading.value || workspaceLoading.value
+    ? '正在建立索引'
+    : `${filteredResources.value.length} 个可见项目${computerTruncated.value ? ' · 已截断' : ''}`
+));
+const workspaceDisplayPath = computed(() => workspaceFullPath(workspaceCurrentPath.value));
+const resourceLocationPath = computed(() => {
+  if (resourceScope.value === 'computer') return computerCurrentPath.value || '此电脑';
+  if (resourceScope.value === 'workspace') return workspaceDisplayPath.value || '选择工作区';
+  return '';
+});
+const currentFileBrowserPath = computed(() => {
+  if (resourceScope.value === 'computer') return computerCurrentPath.value;
+  if (resourceScope.value === 'workspace') return workspaceRoot.value ? workspaceFullPath(workspaceCurrentPath.value) : '';
+  return '';
+});
+const resourceBreadcrumbs = computed(() => {
+  if (resourceScope.value === 'computer') {
+    if (!computerCurrentPath.value) return [{ label: '此电脑', path: '' }];
+    const parts = computerCurrentPath.value.replace(/\//g, '\\').split('\\').filter(Boolean);
+    const crumbs = [{ label: '此电脑', path: '' }];
+    let accumulated = '';
+    parts.forEach((part, index) => {
+      accumulated = index === 0 ? `${part}\\` : `${accumulated.replace(/\\$/, '')}\\${part}`;
+      crumbs.push({ label: part, path: accumulated });
+    });
+    return crumbs;
+  }
+  const parts = workspaceCurrentPath.value.split('/').filter(Boolean);
+  const crumbs = [{ label: '工作区', path: '' }];
+  parts.forEach((part, index) => {
+    crumbs.push({
+      label: part,
+      path: parts.slice(0, index + 1).join('/'),
+    });
+  });
+  return crumbs;
+});
+interface IntroSlide {
+  title: [string, string];
+  subtitle: string;
+}
+
+const introSlides: IntroSlide[] = [
+  {
+    title: ['把想法，', '推到发布。'],
+    subtitle: '从选题、检索到写作与检查，在一个持续保留上下文的工作台里完成。',
+  },
+  {
+    title: ['从草稿，', '抵达读者。'],
+    subtitle: '让资料、知识与工具围绕同一篇内容工作，减少重复查找和搬运。',
+  },
+  {
+    title: ['让知识，', '变成作品。'],
+    subtitle: '读取博客与本地文件，梳理线索，把零散积累整理成可以发布的内容。',
+  },
+  {
+    title: ['从一个问题，', '走到交付。'],
+    subtitle: '计划、执行与检查始终可见，每一次修改都保留清晰的来路和结果。',
+  },
+  {
+    title: ['把资料，', '连成脉络。'],
+    subtitle: '让博客文章、知识库与本地文件彼此关联，需要时能快速找到出处和上下文。',
+  },
+  {
+    title: ['把灵感，', '养成文章。'],
+    subtitle: '从一句未成形的想法开始，逐步补充资料、组织观点，直到成为完整的作品。',
+  },
+  {
+    title: ['让每次修改，', '都有迹可循。'],
+    subtitle: '保留计划、工具调用和确认记录，回看时仍然知道内容为何改变、怎样改变。',
+  },
+  {
+    title: ['把复杂想法，', '梳理成答案。'],
+    subtitle: '让 Agent 在既定权限内检索、比较和整理，把散乱信息收束成清楚可用的结论。',
+  },
+];
+const introSlideIndex = ref(0);
+const typedIntroTitle = ref<[string, string]>(['', '']);
+const typedIntroSubtitle = ref('');
+const introCursor = ref<'title-1' | 'title-2' | 'subtitle' | null>('title-1');
 const todayLabel = new Intl.DateTimeFormat('zh-CN', {
   month: 'long',
   day: 'numeric',
@@ -1718,7 +3213,13 @@ const todayLabel = new Intl.DateTimeFormat('zh-CN', {
 
 const icon = (path: string) => `<svg viewBox="0 0 24 24">${path}</svg>`;
 
-const navigation = [
+const navigation: Array<{
+  key: WorkspaceSection;
+  label: string;
+  href: string;
+  icon: string;
+  badge?: string;
+}> = [
   {
     key: 'overview',
     label: '工作台',
@@ -1732,6 +3233,12 @@ const navigation = [
     icon: icon('<path d="M5 3h9l5 5v13H5zM14 3v6h5M8 13h8M8 17h5"/>'),
   },
   {
+    key: 'notes',
+    label: '笔记',
+    href: '/workbench',
+    icon: icon('<path d="M6 3h11l2 2v16H6zM9 7h7M9 11h7M9 15h5"/>'),
+  },
+  {
     key: 'assets',
     label: '素材库',
     href: '/music',
@@ -1742,6 +3249,12 @@ const navigation = [
     label: '个人设置',
     href: '/profile',
     icon: icon('<path d="M12 12a4 4 0 100-8 4 4 0 000 8zm-7 9a7 7 0 0114 0"/>'),
+  },
+  {
+    key: 'secrets',
+    label: '密钥管理',
+    href: '/profile',
+    icon: icon('<path d="M8 11V8a4 4 0 018 0v3M6 11h12v10H6zM12 15v2"/>'),
   },
 ];
 
@@ -1775,6 +3288,91 @@ const quickActions = [
     icon: icon('<path d="M5 12l4 4L19 6"/><circle cx="12" cy="12" r="9"/>'),
   },
 ];
+
+function waitForIntro(delay: number) {
+  return new Promise<void>(resolveWait => window.setTimeout(resolveWait, delay));
+}
+
+function showFullIntroSlide(index: number) {
+  const slide = introSlides[index % introSlides.length];
+  introSlideIndex.value = index % introSlides.length;
+  typedIntroTitle.value = [...slide.title];
+  typedIntroSubtitle.value = slide.subtitle;
+  introCursor.value = null;
+}
+
+async function runIntroTypewriter(token: number) {
+  while (token === introAnimationToken) {
+    const slide = introSlides[introSlideIndex.value];
+    const firstLine = Array.from(slide.title[0]);
+    const secondLine = Array.from(slide.title[1]);
+    const subtitle = Array.from(slide.subtitle);
+
+    typedIntroTitle.value = ['', ''];
+    typedIntroSubtitle.value = '';
+    introCursor.value = 'title-1';
+
+    for (let index = 1; index <= firstLine.length; index += 1) {
+      if (token !== introAnimationToken) return;
+      typedIntroTitle.value = [firstLine.slice(0, index).join(''), ''];
+      await waitForIntro(54);
+    }
+    if (token !== introAnimationToken) return;
+    introCursor.value = 'title-2';
+    await waitForIntro(110);
+
+    for (let index = 1; index <= secondLine.length; index += 1) {
+      if (token !== introAnimationToken) return;
+      typedIntroTitle.value = [slide.title[0], secondLine.slice(0, index).join('')];
+      await waitForIntro(58);
+    }
+    if (token !== introAnimationToken) return;
+
+    introCursor.value = 'subtitle';
+    await waitForIntro(150);
+    for (let index = 1; index <= subtitle.length; index += 1) {
+      if (token !== introAnimationToken) return;
+      typedIntroSubtitle.value = subtitle.slice(0, index).join('');
+      await waitForIntro(23);
+    }
+    if (token !== introAnimationToken) return;
+
+    await waitForIntro(3000);
+    if (token !== introAnimationToken) return;
+
+    const longest = Math.max(firstLine.length, secondLine.length, subtitle.length);
+    for (let index = longest - 1; index >= 0; index -= 1) {
+      if (token !== introAnimationToken) return;
+      typedIntroTitle.value = [
+        firstLine.slice(0, Math.min(index, firstLine.length)).join(''),
+        secondLine.slice(0, Math.min(index, secondLine.length)).join(''),
+      ];
+      typedIntroSubtitle.value = subtitle.slice(0, Math.min(index, subtitle.length)).join('');
+      await waitForIntro(16);
+    }
+    if (token !== introAnimationToken) return;
+
+    introCursor.value = null;
+    await waitForIntro(180);
+    if (token !== introAnimationToken) return;
+    introSlideIndex.value = (introSlideIndex.value + 1) % introSlides.length;
+  }
+}
+
+function startIntroTypewriter() {
+  introAnimationToken += 1;
+  const token = introAnimationToken;
+  if (!introMotionQuery) return;
+  if (introMotionQuery.matches) {
+    showFullIntroSlide(introSlideIndex.value);
+    return;
+  }
+  void runIntroTypewriter(token);
+}
+
+function handleIntroMotionPreference() {
+  startIntroTypewriter();
+}
 
 function applyTextZoom(index: number, persist = true) {
   const nextIndex = Math.min(textZoomLevels.length - 1, Math.max(0, index));
@@ -1821,6 +3419,391 @@ function articleCoverUrl(article: BlogArticle) {
   return article.coverImage || `https://picsum.photos/seed/${encodeURIComponent(article.id)}/640/360`;
 }
 
+function workspaceFullPath(relativePath = '') {
+  const root = workspaceRoot.value.replace(/[\\/]+$/, '');
+  const child = relativePath.replace(/\//g, '\\').replace(/^\\+/, '');
+  if (!root) return child;
+  return child ? `${root}\\${child}` : root;
+}
+
+function normalizeComparablePath(value: string) {
+  return String(value || '').replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+}
+
+function compactPath(value: string) {
+  const parts = String(value || '').split(/[\\/]/).filter(Boolean);
+  if (parts.length <= 3) return value;
+  return `${parts[0]}\\…\\${parts.slice(-2).join('\\')}`;
+}
+
+function isCurrentBreadcrumb(path: string) {
+  if (resourceScope.value === 'computer') {
+    if (!computerCurrentPath.value) return !path;
+    return normalizeComparablePath(path) === normalizeComparablePath(computerCurrentPath.value);
+  }
+  return path === workspaceCurrentPath.value;
+}
+
+function workspaceFileKind(filename: string) {
+  const extension = filename.split('.').pop()?.toLowerCase() || '';
+  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp'].includes(extension)) return 'image';
+  if (['mp3', 'wav', 'flac', 'm4a', 'ogg'].includes(extension)) return 'audio';
+  if (['mp4', 'mov', 'mkv', 'webm', 'avi'].includes(extension)) return 'video';
+  if (['md', 'txt', 'pdf', 'doc', 'docx', 'xls', 'xlsx', 'xlsm', 'csv', 'tsv'].includes(extension)) return 'document';
+  if (['js', 'ts', 'vue', 'py', 'json', 'yaml', 'yml', 'html', 'css', 'mjs', 'cjs'].includes(extension)) return 'code';
+  return 'file';
+}
+
+function resourceMark(resource: ManagedResource) {
+  if (resource.kind === 'drive') return 'DRV';
+  if (resource.kind === 'location') return 'PC';
+  if (resource.directory) return 'DIR';
+  if (resource.kind === 'article') return '文';
+  return (resource.extension || resource.kind || 'FILE').slice(0, 4).toUpperCase();
+}
+
+function formatResourceSize(bytes = 0) {
+  if (!bytes) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function formatResourceDate(value?: string) {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  return new Intl.DateTimeFormat('zh-CN', {
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(date);
+}
+
+function resourceMeta(resource: ManagedResource) {
+  return [
+    resource.detail || resource.kind,
+    formatResourceSize(resource.sizeBytes),
+    formatResourceDate(resource.modifiedAt),
+  ].filter(Boolean).join(' · ');
+}
+
+async function fetchManagedResources(force = false) {
+  if (!loggedIn.value) {
+    resourceError.value = '登录后可以读取工作台文件资源';
+    return;
+  }
+  const requestEpoch = authEpoch.value;
+  const requestToken = getToken() || '';
+  if (resourceLoading.value || (resourceLoaded.value && !force)) return;
+  resourceLoading.value = true;
+  resourceError.value = '';
+  try {
+    const response = await fetch('/api/workbench/resources', {
+      headers: { token: requestToken },
+      cache: 'no-store',
+    });
+    if (requestEpoch !== authEpoch.value || requestToken !== getToken()) return;
+    if (response.status === 401) {
+      requestAuthenticationRevalidation();
+      return;
+    }
+    const payload = await response.json();
+    if (!response.ok || payload.code !== '200') {
+      throw new Error(payload.detail || payload.msg || '文件资源读取失败');
+    }
+    resourceRoots.value = payload.data?.roots || [];
+    managedResources.value = payload.data?.items || [];
+    resourceLoaded.value = true;
+  } catch (error) {
+    resourceError.value = error instanceof Error ? error.message : '文件资源读取失败';
+  } finally {
+    resourceLoading.value = false;
+  }
+}
+
+async function fetchLocalFileGrants() {
+  if (!loggedIn.value || !isAdmin.value) {
+    agentFileRoots.value = [];
+    return;
+  }
+  try {
+    const response = await fetch('/api/workbench/local-grants', {
+      headers: { token: getToken() || '' },
+      cache: 'no-store',
+    });
+    const payload = await response.json();
+    if (!response.ok || payload.code !== '200') return;
+    agentFileRoots.value = payload.data?.paths || [];
+  } catch {
+    // Local grants are optional; Agent can request access again when needed.
+  }
+}
+
+function handleLocalGrantsChanged() {
+  void fetchLocalFileGrants();
+}
+
+async function revokeAgentRoot(root: string) {
+  if (isTaskActive.value) return;
+  try {
+    const response = await fetch(
+      `/api/workbench/local-grants?path=${encodeURIComponent(root)}${sessionId.value ? `&session_id=${encodeURIComponent(sessionId.value)}` : ''}`,
+      {
+        method: 'DELETE',
+        headers: { token: getToken() || '' },
+      },
+    );
+    const payload = await response.json();
+    if (!response.ok || payload.code !== '200') {
+      throw new Error(payload.detail || payload.msg || '撤销本地访问失败');
+    }
+    agentFileRoots.value = agentFileRoots.value.filter(item => item !== root);
+  } catch (error) {
+    computerError.value = error instanceof Error ? error.message : '撤销本地访问失败';
+  }
+}
+
+async function loadWorkspaceDirectory(relativePath = '') {
+  if (!isDesktop.value || !desktopBridge?.listWorkspace) return;
+  workspaceLoading.value = true;
+  workspaceError.value = '';
+  try {
+    const entries = await desktopBridge.listWorkspace(relativePath);
+    workspaceEntries.value = entries || [];
+    workspaceCurrentPath.value = relativePath;
+    if (!relativePath) workspaceRootCount.value = workspaceEntries.value.length;
+  } catch (error) {
+    workspaceEntries.value = [];
+    workspaceError.value = error instanceof Error ? error.message : '工作区目录读取失败';
+  } finally {
+    workspaceLoading.value = false;
+  }
+}
+
+async function loadComputerRoots() {
+  if (!isDesktop.value || !desktopBridge?.getFileSystemRoots) {
+    computerError.value = '本地文件目录仅在桌面客户端中可用';
+    return;
+  }
+  computerLoading.value = true;
+  computerError.value = '';
+  try {
+    const roots = await desktopBridge.getFileSystemRoots();
+    computerRoots.value = roots || { locations: [], drives: [] };
+    computerLocations.value = roots?.locations || [];
+    computerRootsLoaded.value = true;
+    if (!workspaceRootCount.value && workspaceRoot.value) {
+      void loadWorkspaceDirectory(workspaceCurrentPath.value);
+    }
+  } catch (error) {
+    computerError.value = error instanceof Error ? error.message : '无法读取本机磁盘';
+  } finally {
+    computerLoading.value = false;
+  }
+}
+
+async function loadComputerDirectory(absolutePath = '') {
+  if (!isDesktop.value || !desktopBridge?.listFileSystem) {
+    computerError.value = '本地文件目录仅在桌面客户端中可用';
+    return;
+  }
+  if (!absolutePath) {
+    computerEntries.value = [];
+    computerCurrentPath.value = '';
+    computerParentPath.value = null;
+    computerTruncated.value = false;
+    if (!computerRootsLoaded.value) await loadComputerRoots();
+    return;
+  }
+  computerLoading.value = true;
+  computerError.value = '';
+  try {
+    const result = await desktopBridge.listFileSystem(absolutePath);
+    computerEntries.value = result.entries || [];
+    computerCurrentPath.value = result.path;
+    computerParentPath.value = result.parent;
+    computerTruncated.value = result.truncated;
+  } catch (error) {
+    computerEntries.value = [];
+    computerError.value = error instanceof Error ? error.message : '文件夹读取失败';
+  } finally {
+    computerLoading.value = false;
+  }
+}
+
+async function chooseComputerDirectory() {
+  const selected = await desktopBridge?.chooseFileSystemDirectory?.();
+  if (selected) {
+    resourceScope.value = 'computer';
+    await loadComputerDirectory(selected);
+  }
+}
+
+async function openBreadcrumb(path: string) {
+  if (resourceScope.value === 'computer') {
+    await loadComputerDirectory(path);
+  } else if (resourceScope.value === 'workspace') {
+    await loadWorkspaceDirectory(path);
+  }
+}
+
+async function openCurrentInSystem() {
+  const currentPath = currentFileBrowserPath.value;
+  if (!currentPath) return;
+  try {
+    await desktopBridge?.openPath?.(currentPath);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : '无法打开当前位置';
+    if (resourceScope.value === 'computer') computerError.value = message;
+    else workspaceError.value = message;
+  }
+}
+
+async function openResourceView() {
+  contextView.value = 'resources';
+  await Promise.all([
+    !computerRootsLoaded.value ? loadComputerRoots() : Promise.resolve(),
+    computerCurrentPath.value ? loadComputerDirectory(computerCurrentPath.value) : Promise.resolve(),
+  ]);
+}
+
+async function refreshResourceView() {
+  if (resourceScope.value === 'computer') {
+    await loadComputerRoots();
+    await loadComputerDirectory(computerCurrentPath.value);
+    return;
+  }
+  if (resourceScope.value === 'workspace') {
+    await loadWorkspaceDirectory(workspaceCurrentPath.value);
+    return;
+  }
+  await fetchManagedResources(true);
+}
+
+function selectResourceScope(scope: ResourceScope) {
+  resourceScope.value = scope;
+  if (scope === 'computer' && isDesktop.value && !computerRootsLoaded.value) {
+    void loadComputerRoots();
+  }
+  if (scope === 'workspace' && isDesktop.value && !workspaceEntries.value.length && !workspaceLoading.value) {
+    void loadWorkspaceDirectory(workspaceCurrentPath.value);
+  }
+  if (['articles', 'knowledge', 'task', 'output'].includes(scope)) {
+    void fetchManagedResources();
+  }
+}
+
+async function openResourceScope(scope: ResourceScope) {
+  contextView.value = 'resources';
+  contextSourcesOpen.value = true;
+  contextOpen.value = true;
+  resourceScope.value = scope;
+  if (scope === 'computer') {
+    if (!computerRootsLoaded.value) await loadComputerRoots();
+    if (computerCurrentPath.value) await loadComputerDirectory(computerCurrentPath.value);
+  } else if (scope === 'workspace') {
+    await loadWorkspaceDirectory(workspaceCurrentPath.value);
+  } else {
+    await fetchManagedResources();
+  }
+}
+
+async function openArtifactInEmbeddedBrowser(artifact: TaskEvent) {
+  const url = safeArtifactLink(artifact.url);
+  if (!url) return;
+  if (!isDesktop.value) {
+    window.open(url, '_blank', 'noopener,noreferrer');
+    return;
+  }
+  await createBrowserTabWithUrl(url);
+}
+
+async function createBrowserTabWithUrl(url: string) {
+  if (!desktopBridge?.newBrowserTab) return;
+  browserOpen.value = true;
+  browserMinimized.value = false;
+  await nextTick();
+  observeBrowserViewport();
+  const bounds = currentBrowserBounds();
+  if (!bounds) return;
+  browserState.value = await desktopBridge.newBrowserTab(url, bounds);
+  browserAddress.value = browserState.value.url || url;
+  browserError.value = '';
+  browserMessage.value = '';
+}
+
+async function openResource(resource: ManagedResource) {
+  if (resource.directory && resource.absoluteFilePath) {
+    resourceScope.value = 'computer';
+    await loadComputerDirectory(resource.absoluteFilePath);
+    return;
+  }
+  if (resource.directory && resource.workspacePath !== undefined) {
+    resourceScope.value = 'workspace';
+    await loadWorkspaceDirectory(resource.workspacePath);
+    return;
+  }
+  if (resource.absoluteFilePath) {
+    await desktopBridge?.openPath?.(resource.absoluteFilePath);
+    return;
+  }
+  if (resource.workspacePath) {
+    await desktopBridge?.openFile?.(resource.workspacePath);
+    return;
+  }
+  if (resource.articleId) {
+    blogUrl.value = `${window.location.origin}/blog/${encodeURIComponent(resource.articleId)}`;
+    blogOpen.value = true;
+    return;
+  }
+  const link = safeArtifactLink(resource.url);
+  if (link) window.open(link, '_blank', 'noopener');
+}
+
+async function revealResource(resource: ManagedResource) {
+  if (!resource.workspacePath && !resource.absoluteFilePath) return;
+  try {
+    if (resource.absoluteFilePath) await desktopBridge?.revealPath?.(resource.absoluteFilePath);
+    else await desktopBridge?.revealFile?.(resource.workspacePath!);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : '无法定位文件';
+    if (resource.absoluteFilePath) computerError.value = message;
+    else workspaceError.value = message;
+  }
+}
+
+async function writeClipboardText(value: string) {
+  if (navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(value);
+    return;
+  }
+  const textarea = document.createElement('textarea');
+  textarea.value = value;
+  textarea.style.position = 'fixed';
+  textarea.style.opacity = '0';
+  document.body.appendChild(textarea);
+  textarea.select();
+  document.execCommand('copy');
+  textarea.remove();
+}
+
+async function copyResourceLocation(resource: ManagedResource) {
+  const location = resource.absolutePath || resource.location;
+  try {
+    await writeClipboardText(location);
+    resourceCopyState.value = resource.id;
+    if (resourceCopyTimer !== null) window.clearTimeout(resourceCopyTimer);
+    resourceCopyTimer = window.setTimeout(() => {
+      resourceCopyState.value = '';
+      resourceCopyTimer = null;
+    }, 1600);
+  } catch {
+    resourceError.value = '复制位置失败';
+  }
+}
+
 async function fetchBlogArticles(force = false) {
   if (articleLoading.value) return;
   articleLoading.value = true;
@@ -1844,15 +3827,110 @@ async function fetchBlogArticles(force = false) {
   }
 }
 
-function selectSection(item: { key: string; href: string }) {
-  navOpen.value = false;
-  activeSection.value = item.key;
-  if (item.key === 'articles') {
-    void fetchBlogArticles();
-  } else if (item.key === 'assets') {
-    fetchCapabilities();
+function sectionMeta(section: WorkspaceSection) {
+  return navigation.find(item => item.key === section) || navigation[0];
+}
+
+function sectionLabel(section: WorkspaceSection) {
+  return sectionMeta(section).label;
+}
+
+function sectionIcon(section: WorkspaceSection) {
+  return sectionMeta(section).icon;
+}
+
+function sectionTaskbarSummary(section: WorkspaceSection) {
+  if (section === 'overview') {
+    return sessionId.value
+      ? `${taskTitle.value || '对话 Agent'} · ${statusLabel.value} · ${workflowProgress.value}%`
+      : '对话 Agent · 等待任务';
+  }
+  if (section === 'articles') return `${articleTotal.value} 篇文章 · 已保留筛选状态`;
+  if (section === 'notes') return '笔记编辑状态已保留';
+  if (section === 'assets') return `${assetWorkspaceTitle.value} · 已保留当前分类`;
+  if (section === 'profile') return '个人设置';
+  return '密钥管理';
+}
+
+function currentWindowState() {
+  return {
+    active: activeSection.value,
+    open: openSections.value,
+    minimized: minimizedSections.value,
+  };
+}
+
+function applyWindowState(next: {
+  active: string;
+  open: string[];
+  minimized: string[];
+}) {
+  activeSection.value = next.active as ActiveSection;
+  openSections.value = next.open as WorkspaceSection[];
+  minimizedSections.value = next.minimized as WorkspaceSection[];
+}
+
+function minimizeSection(section: ActiveSection) {
+  if (section === 'desktop') return;
+  if (section === 'overview' && taskFeedRef.value) {
+    savedTaskFeedScrollTop = taskFeedRef.value.scrollTop;
+  }
+  applyWindowState(minimizeWindow(currentWindowState(), section));
+}
+
+function restoreSection(section: WorkspaceSection) {
+  applyWindowState(restoreWindow(currentWindowState(), section));
+  if (section === 'overview') {
+    nextTick(() => {
+      if (taskFeedRef.value) taskFeedRef.value.scrollTop = savedTaskFeedScrollTop;
+    });
   }
 }
+
+function toggleSectionTask(section: WorkspaceSection) {
+  if (
+    activeSection.value === section
+    && !minimizedSections.value.includes(section)
+  ) {
+    minimizeSection(section);
+  } else {
+    restoreSection(section);
+  }
+}
+
+function closeSection(section: WorkspaceSection) {
+  applyWindowState(closeWindow(currentWindowState(), section));
+}
+
+function selectSection(item: { key: WorkspaceSection; href: string }) {
+  navOpen.value = false;
+  if (activeSection.value === 'overview' && taskFeedRef.value) {
+    savedTaskFeedScrollTop = taskFeedRef.value.scrollTop;
+  }
+  applyWindowState(openWindow(currentWindowState(), item.key));
+  if (item.key === 'overview') {
+    nextTick(() => {
+      if (taskFeedRef.value) taskFeedRef.value.scrollTop = savedTaskFeedScrollTop;
+    });
+  }
+  if (item.key === 'articles') {
+    void fetchBlogArticles();
+  }
+}
+
+function selectAssetWorkspace(tab: AssetWorkspace) {
+  assetWorkspace.value = tab;
+  if (tab === 'capabilities') void refreshAssetWorkspace();
+}
+
+watch(activeSection, section => {
+  if (section === 'desktop') return;
+  if (!openSections.value.includes(section)) {
+    openSections.value = [...openSections.value, section];
+  }
+  minimizedSections.value = minimizedSections.value.filter(item => item !== section);
+  if (section === 'assets') void refreshAssetWorkspace();
+});
 
 function startNewTask() {
   streamCtrl.value?.abort();
@@ -1886,6 +3964,66 @@ function usePrompt(prompt: string) {
   });
 }
 
+function useAssetHubContext(content: string) {
+  activeSection.value = 'overview';
+  draft.value = content;
+  requestAnimationFrame(() => {
+    composerRef.value?.focus();
+    resizeComposer();
+  });
+}
+
+function useAssetHubPrompt(prompt: string) {
+  usePrompt(prompt);
+}
+
+async function openAssetHubBrowser(url?: string) {
+  if (!isDesktop.value) return;
+  if (url) {
+    await createBrowserTabWithUrl(url);
+    return;
+  }
+  await openWebBrowser();
+}
+
+function applyImportedPreset(preferences: Record<string, any>) {
+  const mode = preferences?.default_agent_mode;
+  if (['readonly', 'plan', 'execute'].includes(mode)) {
+    defaultAgentMode.value = mode;
+    agentMode.value = mode;
+    localStorage.setItem('workbench:defaultAgentMode', mode);
+  }
+  const appearance = preferences?.appearance;
+  if (appearance && typeof appearance === 'object') {
+    let current: Record<string, any> = {};
+    try {
+      current = JSON.parse(localStorage.getItem('panel-style') || '{}');
+    } catch {
+      current = {};
+    }
+    if (Number.isFinite(Number(appearance.opacity))) {
+      const opacity = Math.min(Math.max(Number(appearance.opacity), 0.1), 1);
+      document.documentElement.style.setProperty('--panel-opacity', String(opacity));
+      current.opacity = opacity;
+    }
+    if (Number.isFinite(Number(appearance.blur))) {
+      const blur = Math.min(Math.max(Number(appearance.blur), 0), 40);
+      document.documentElement.style.setProperty('--panel-blur', `${blur}px`);
+      current.blur = blur;
+    }
+    localStorage.setItem('panel-style', JSON.stringify(current));
+    if (typeof appearance.dark === 'boolean') {
+      document.documentElement.classList.toggle('dark-mode', appearance.dark);
+      localStorage.setItem('dark-mode', String(appearance.dark));
+    }
+  }
+  if (preferences?.delivery_template) {
+    localStorage.setItem('workbench:deliveryTemplate', String(preferences.delivery_template));
+  }
+  capabilityMessage.value = 'Agent 预设已导入并应用';
+  void fetchCapabilities(true);
+}
+
 function handleComposerEnter(event: KeyboardEvent) {
   if (event.isComposing || event.keyCode === 229 || composerComposing.value) return;
   event.preventDefault();
@@ -1897,6 +4035,10 @@ function resizeComposer() {
   composerRef.value.style.height = 'auto';
   composerRef.value.style.height = `${Math.min(composerRef.value.scrollHeight, 160)}px`;
 }
+
+watch(draft, () => {
+  nextTick(resizeComposer);
+});
 
 function attachFiles(event: Event) {
   const input = event.target as HTMLInputElement;
@@ -1924,7 +4066,24 @@ function pushEvent(event: Omit<TaskEvent, 'id'>) {
 function handleTaskFeedScroll() {
   const feed = taskFeedRef.value;
   if (!feed) return;
+  savedTaskFeedScrollTop = feed.scrollTop;
   taskFeedFollowing.value = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 96;
+}
+
+function handleTaskFeedWheel(event: WheelEvent) {
+  if (event.deltaY < 0) taskFeedFollowing.value = false;
+}
+
+function handleTaskFeedKeydown(event: KeyboardEvent) {
+  if (['PageUp', 'ArrowUp', 'Home'].includes(event.key)) {
+    taskFeedFollowing.value = false;
+  }
+}
+
+function handleTaskFeedPointerDown() {
+  requestAnimationFrame(() => {
+    handleTaskFeedScroll();
+  });
 }
 
 function scrollTaskFeed(force = false) {
@@ -2274,6 +4433,7 @@ async function runTask() {
   }
 
   const token = getToken() || '';
+  const taskEpoch = authEpoch.value;
   const resumeRequest = resumeNextRequest.value;
   resumeNextRequest.value = false;
   taskStatus.value = 'connecting';
@@ -2289,20 +4449,69 @@ async function runTask() {
 
   try {
     const files = await uploadPendingFiles();
+    if (taskEpoch !== authEpoch.value || token !== getToken()) return;
+    await refreshEmbeddedPageContextForTask();
+    if (taskEpoch !== authEpoch.value || token !== getToken()) return;
     let fullText = text;
+    if (embeddedPageContext.value) {
+      const page = embeddedPageContext.value;
+      fullText += [
+        '',
+        '',
+        '[内嵌网页上下文]',
+        `标题：${page.title || '未命名网页'}`,
+        `来源：${page.url}`,
+        page.selectedText ? `用户选中：\n${page.selectedText}` : '',
+        page.text ? `页面正文：\n${page.text}` : '',
+      ].filter(Boolean).join('\n');
+    }
     if (files.length > 0) {
       fullText += '\n\n[上传文件]\n' + files
         .map(file => `- ${file.name}: ${window.location.origin}${file.url}`)
         .join('\n');
     }
     const activeSession = await ensureSession(text);
+    if (taskEpoch !== authEpoch.value || token !== getToken()) return;
     if (!activeSession) throw new Error('任务会话创建失败');
 
     pushEvent({ type: 'thinking', content: '', status: 'running' });
     taskStatus.value = 'running';
     streamCtrl.value = new AbortController();
     let activeTextId: number | null = null;
+    let pendingStreamText = '';
+    let streamTextFrame: number | null = null;
     let closedNormally = false;
+
+    const flushPendingStreamText = () => {
+      if (streamTextFrame !== null) {
+        cancelAnimationFrame(streamTextFrame);
+        streamTextFrame = null;
+      }
+      if (!pendingStreamText) return;
+      const chunk = pendingStreamText;
+      pendingStreamText = '';
+      if (!activeTextId) {
+        const id = nextEventId();
+        activeTextId = id;
+        taskEvents.value.push({ id, type: 'text', content: chunk });
+      } else {
+        const textEvent = taskEvents.value.find(item => item.id === activeTextId);
+        if (textEvent) textEvent.content = (textEvent.content || '') + chunk;
+        else taskEvents.value.push({ id: activeTextId, type: 'text', content: chunk });
+      }
+      scrollTaskFeed();
+    };
+
+    const scheduleStreamText = (chunk: string) => {
+      if (!chunk) return;
+      pendingStreamText += chunk;
+      if (streamTextFrame === null) {
+        streamTextFrame = requestAnimationFrame(() => {
+          streamTextFrame = null;
+          flushPendingStreamText();
+        });
+      }
+    };
 
     await fetchEventSource('/api/psychological-chat/stream', {
       method: 'POST',
@@ -2321,12 +4530,14 @@ async function runTask() {
       openWhenHidden: true,
       async onopen(response) {
         if (!response.ok) {
+          if (response.status === 401) requestAuthenticationRevalidation();
           const error = new Error(response.status === 401 ? '登录已过期，请重新登录' : 'Agent 服务连接失败');
           (error as any).status = response.status;
           throw error;
         }
       },
       onmessage(message) {
+        if (taskEpoch !== authEpoch.value || token !== getToken()) return;
         const eventName = message.event || 'message';
         const raw = message.data || '';
 
@@ -2367,6 +4578,7 @@ async function runTask() {
           }
         } else if (eventName === 'tool_call') {
           closeThinking();
+          flushPendingStreamText();
           activeTextId = null;
           try {
             const data = JSON.parse(raw);
@@ -2441,16 +4653,9 @@ async function runTask() {
           closeThinking();
           let chunk = raw;
           try { chunk = JSON.parse(raw).text || ''; } catch { /* plain SSE text */ }
-          if (!activeTextId) {
-            const id = nextEventId();
-            activeTextId = id;
-            taskEvents.value.push({ id, type: 'text', content: chunk });
-          } else {
-            const textEvent = taskEvents.value.find(item => item.id === activeTextId);
-            if (textEvent) textEvent.content = (textEvent.content || '') + chunk;
-          }
-          scrollTaskFeed();
+          scheduleStreamText(chunk);
         } else if (eventName === 'done') {
+          flushPendingStreamText();
           closeThinking();
           settleRunningTools('done');
           closedNormally = true;
@@ -2459,6 +4664,7 @@ async function runTask() {
           streamCtrl.value = null;
           fetchSessions();
         } else if (eventName === 'error') {
+          flushPendingStreamText();
           closeThinking('error');
           settleRunningTools('error');
           let message = 'Agent 执行失败';
@@ -2470,6 +4676,8 @@ async function runTask() {
         }
       },
       onclose() {
+        if (taskEpoch !== authEpoch.value || token !== getToken()) return;
+        flushPendingStreamText();
         closeThinking();
         settleRunningTools(taskStatus.value === 'error' ? 'error' : 'done');
         if (!closedNormally && !['cancelled', 'paused', 'waiting_confirmation', 'error'].includes(taskStatus.value)) {
@@ -2483,6 +4691,7 @@ async function runTask() {
       },
     });
   } catch (error) {
+    if (taskEpoch !== authEpoch.value || token !== getToken()) return;
     if ((error as any)?.name === 'AbortError') return;
     closeThinking('error');
     settleRunningTools('error');
@@ -2531,7 +4740,10 @@ async function persistTaskStatus(status: 'paused' | 'cancelled') {
   }
 }
 
-async function resolvePendingConfirmation(decision: 'approve' | 'reject') {
+async function resolvePendingConfirmation(
+  decision: 'approve' | 'reject',
+  scope: 'task' | 'always' | null = null,
+) {
   if (!pendingConfirmation.value || !sessionId.value || confirmationSaving.value) return;
   const confirmationSnapshot = snapshotConfirmation(pendingConfirmation.value);
   if (!confirmationSnapshot) return;
@@ -2543,7 +4755,11 @@ async function resolvePendingConfirmation(decision: 'approve' | 'reject') {
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', token: getToken() || '' },
-        body: JSON.stringify({ confirmationId, decision }),
+        body: JSON.stringify({
+          confirmationId,
+          decision,
+          ...(scope ? { scope } : {}),
+        }),
       },
     );
     const payload = await response.json();
@@ -2560,6 +4776,9 @@ async function resolvePendingConfirmation(decision: 'approve' | 'reject') {
     }
     pendingConfirmation.value = null;
     taskStatus.value = 'running';
+    if (scope === 'always') {
+      await fetchLocalFileGrants();
+    }
   } catch (error) {
     if (pendingConfirmation.value) pendingConfirmation.value.live = false;
     taskStatus.value = 'paused';
@@ -2713,17 +4932,28 @@ function restoreTaskEvents(messages: any[], savedEvents: any[]) {
 
 async function loadTaskSession(id: string) {
   if (isTaskActive.value) return;
+  const taskEpoch = authEpoch.value;
+  const tokenAtStart = getToken() || '';
   taskStatus.value = 'connecting';
   navOpen.value = false;
   try {
     const [messageResponse, stateResponse] = await Promise.all([
       fetch(`/api/psychological-chat/session/${id}/messages`, {
-        headers: { token: getToken() || '' },
+        headers: { token: tokenAtStart },
       }),
       fetch(`/api/psychological-chat/session/${id}/task-state`, {
-        headers: { token: getToken() || '' },
+        headers: { token: tokenAtStart },
       }),
     ]);
+    if (
+      taskEpoch !== authEpoch.value
+      || !tokenAtStart
+      || tokenAtStart !== getToken()
+    ) return;
+    if (messageResponse.status === 401 || stateResponse.status === 401) {
+      requestAuthenticationRevalidation();
+      return;
+    }
     const messagePayload = await messageResponse.json();
     const statePayload = await stateResponse.json();
     if (!messageResponse.ok || messagePayload.code !== '200') {
@@ -2758,6 +4988,7 @@ async function loadTaskSession(id: string) {
     contextPanelMode.value = 'workflow';
     scrollTaskFeed(true);
   } catch (error) {
+    if (taskEpoch !== authEpoch.value || tokenAtStart !== getToken()) return;
     taskStatus.value = 'error';
     pushEvent({ type: 'error', content: error instanceof Error ? error.message : '任务加载失败' });
   }
@@ -2791,12 +5022,19 @@ async function deleteTaskSession(session: SessionItem) {
 async function fetchCapabilities(force = false) {
   if (!loggedIn.value) return;
   if (!force && capabilities.value.length > 0) return;
+  const requestEpoch = authEpoch.value;
+  const requestToken = getToken() || '';
   capabilityLoading.value = true;
   capabilityError.value = '';
   try {
     const response = await fetch('/api/workbench/assets', {
-      headers: { token: getToken() || '' },
+      headers: { token: requestToken },
     });
+    if (requestEpoch !== authEpoch.value || requestToken !== getToken()) return;
+    if (response.status === 401) {
+      requestAuthenticationRevalidation();
+      return;
+    }
     const payload = await response.json();
     if (!response.ok || payload.code !== '200') {
       throw new Error(payload.detail || payload.msg || '能力资产库加载失败');
@@ -2814,8 +5052,27 @@ async function fetchCapabilities(force = false) {
   }
 }
 
+async function refreshAssetWorkspace() {
+  if (assetRefreshing.value) return;
+  assetRefreshing.value = true;
+  try {
+    if (assetWorkspace.value === 'capabilities') {
+      await fetchCapabilities(true);
+    } else {
+      assetHubRevision.value += 1;
+    }
+  } finally {
+    assetRefreshing.value = false;
+  }
+}
+
 async function toggleCapability(capability: CapabilityItem, event: Event) {
   const input = event.target as HTMLInputElement;
+  if (!isAdmin.value) {
+    input.checked = capability.enabled;
+    capabilityPermissionNotice.value = true;
+    return;
+  }
   const enabled = input.checked;
   capabilityToggling.value.push(capability.id);
   capabilityMessage.value = '';
@@ -2830,8 +5087,7 @@ async function toggleCapability(capability: CapabilityItem, event: Event) {
       throw new Error(payload.detail || payload.msg || '开关更新失败');
     }
     capability.enabled = enabled;
-    if (capability.status === 'review' && enabled) capability.status = 'active';
-    if (capability.kind === 'mcp' && enabled) capability.status = 'connected';
+    if (payload.data?.status) capability.status = payload.data.status;
     capabilityMessage.value = `${capability.name} 已${enabled ? '启用' : '关闭'}`;
   } catch (error) {
     input.checked = capability.enabled;
@@ -2842,6 +5098,10 @@ async function toggleCapability(capability: CapabilityItem, event: Event) {
 }
 
 function openCapabilityImport() {
+  if (!isAdmin.value) {
+    capabilityPermissionNotice.value = true;
+    return;
+  }
   capabilityImportError.value = '';
   capabilityImportInspecting.value = false;
   capabilityImportDetected.value = null;
@@ -2958,6 +5218,10 @@ async function importCapability() {
 }
 
 async function deleteCapability(capability: CapabilityItem) {
+  if (!isAdmin.value) {
+    capabilityPermissionNotice.value = true;
+    return;
+  }
   if (!window.confirm(`从能力库移除「${capability.name}」？`)) return;
   try {
     const response = await fetch(`/api/workbench/assets/${encodeURIComponent(capability.id)}`, {
@@ -2978,6 +5242,119 @@ async function deleteCapability(capability: CapabilityItem) {
 
 function openCapabilityDetail(capability: CapabilityItem) {
   capabilityDetail.value = capability;
+}
+
+function openCapabilityEditor(capability: CapabilityItem) {
+  if (!capability.can_edit) {
+    capabilityPermissionNotice.value = true;
+    return;
+  }
+  capabilityEditor.value = capability;
+  capabilityEditorContent.value = capability.content || '';
+  capabilityEditorCategory.value = capability.category || '';
+  capabilityEditorTools.value = (capability.tools || []).join(', ');
+  capabilityEditorTriggers.value = (capability.triggers || []).join(', ');
+  capabilityEditorLinks.value = (capability.links || []).join(', ');
+  capabilityEditorError.value = '';
+}
+
+function closeCapabilityEditor() {
+  if (capabilityEditorSaving.value || capabilityEditorRestoring.value) return;
+  capabilityEditor.value = null;
+  capabilityEditorContent.value = '';
+  capabilityEditorCategory.value = '';
+  capabilityEditorTools.value = '';
+  capabilityEditorTriggers.value = '';
+  capabilityEditorLinks.value = '';
+  capabilityEditorError.value = '';
+}
+
+function splitCapabilityList(value: string): string[] {
+  return [...new Set(
+    value
+      .split(/[\n,，、]+/)
+      .map(item => item.trim())
+      .filter(Boolean),
+  )];
+}
+
+function applyCapabilityMappingSuggestions() {
+  const capability = capabilityEditor.value;
+  if (!capability) return;
+  const suggested = capability.mapping_suggestions?.tools || [];
+  capabilityEditorTools.value = [...new Set([
+    ...splitCapabilityList(capabilityEditorTools.value),
+    ...suggested,
+  ])].join(', ');
+}
+
+async function saveCapabilityContent() {
+  const capability = capabilityEditor.value;
+  const content = capabilityEditorContent.value.trim();
+  if (!capability || !content) {
+    capabilityEditorError.value = '能力正文不能为空';
+    return;
+  }
+  capabilityEditorSaving.value = true;
+  capabilityEditorError.value = '';
+  try {
+    const response = await fetch(`/api/workbench/assets/${encodeURIComponent(capability.id)}/content`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', token: getToken() || '' },
+      body: JSON.stringify({
+        content,
+        category: capabilityEditorCategory.value.trim(),
+        tools: splitCapabilityList(capabilityEditorTools.value),
+        triggers: splitCapabilityList(capabilityEditorTriggers.value),
+        links: splitCapabilityList(capabilityEditorLinks.value),
+      }),
+    });
+    const payload = await response.json();
+    if (!response.ok || payload.code !== '200') {
+      throw new Error(payload.detail || payload.msg || '保存失败');
+    }
+    capability.content = content;
+    capability.category = payload.data?.category || capabilityEditorCategory.value || capability.category;
+    capability.tools = payload.data?.tools || splitCapabilityList(capabilityEditorTools.value);
+    capability.triggers = payload.data?.triggers || splitCapabilityList(capabilityEditorTriggers.value);
+    capability.links = payload.data?.links || splitCapabilityList(capabilityEditorLinks.value);
+    capability.mapping_warning = '';
+    capability.metadata = { ...capability.metadata, has_override: true };
+    capabilityEditor.value = null;
+    capabilityMessage.value = payload.msg || '能力正文已同步';
+    await fetchCapabilities(true);
+  } catch (error) {
+    capabilityEditorError.value = error instanceof Error ? error.message : '保存失败';
+  } finally {
+    capabilityEditorSaving.value = false;
+  }
+}
+
+async function restoreCapabilityContent() {
+  const capability = capabilityEditor.value;
+  if (!capability || !(
+    capability.id.startsWith('prompt:')
+    || capability.id.startsWith('skill:')
+  )) return;
+  capabilityEditorRestoring.value = true;
+  capabilityEditorError.value = '';
+  try {
+    const response = await fetch(`/api/workbench/assets/${encodeURIComponent(capability.id)}/content`, {
+      method: 'DELETE',
+      headers: { token: getToken() || '' },
+    });
+    const payload = await response.json();
+    if (!response.ok || payload.code !== '200') {
+      throw new Error(payload.detail || payload.msg || '恢复失败');
+    }
+    capabilityEditor.value = null;
+    capabilityMessage.value = payload.msg || '已恢复默认正文';
+    await fetchCapabilities(true);
+  } catch (error) {
+    capabilityEditorError.value = error instanceof Error ? error.message : '恢复失败';
+  } finally {
+    capabilityEditorRestoring.value = false;
+  }
 }
 
 function capabilityConfigText(capability: CapabilityItem) {
@@ -3144,19 +5521,33 @@ function renderMarkdown(content: string) {
   return normalizeHtmlContrast(wrapMarkdownTables(DOMPurify.sanitize(html)));
 }
 
-async function fetchSessions() {
+async function fetchSessions(epoch: unknown = authEpoch.value) {
   if (!loggedIn.value) return;
+  const requestEpoch = typeof epoch === 'number' ? epoch : authEpoch.value;
+  const tokenAtStart = getToken();
+  if (!tokenAtStart) return;
   loadingSessions.value = true;
   try {
     const response = await fetch('/api/psychological-chat/session/list', {
-      headers: { token: getToken() || '' },
+      headers: { token: tokenAtStart },
     });
+    if (response.status === 401) {
+      requestAuthenticationRevalidation();
+      return;
+    }
     const payload = await response.json();
-    if (response.ok && payload.code === '200') sessions.value = payload.data || [];
+    if (
+      requestEpoch === authEpoch.value
+      && tokenAtStart === getToken()
+      && response.ok
+      && payload.code === '200'
+    ) {
+      sessions.value = payload.data || [];
+    }
   } catch {
-    sessions.value = [];
+    if (requestEpoch === authEpoch.value) sessions.value = [];
   } finally {
-    loadingSessions.value = false;
+    if (requestEpoch === authEpoch.value) loadingSessions.value = false;
   }
 }
 
@@ -3173,6 +5564,28 @@ function handleShortcut(event: KeyboardEvent) {
     closePanels();
     blogOpen.value = false;
   }
+}
+
+function restoreRendererFocus() {
+  void desktopBridge?.focusRenderer?.().catch(() => {});
+}
+
+function handleTitlebarDoubleClick(event: MouseEvent) {
+  if ((event.target as HTMLElement).closest('button, a, input, textarea, select, .font-zoom')) return;
+  void toggleWorkbenchWindow();
+}
+
+async function minimizeWorkbenchWindow() {
+  await desktopBridge?.minimizeWindow?.();
+}
+
+async function toggleWorkbenchWindow() {
+  const maximized = await desktopBridge?.toggleMaximizeWindow?.();
+  windowMaximized.value = Boolean(maximized);
+}
+
+async function closeWorkbenchWindow() {
+  await desktopBridge?.closeWindow?.();
 }
 
 async function handleHostMessage(event: MessageEvent) {
@@ -3195,7 +5608,13 @@ function refreshArticlesWhenActive() {
 
 async function chooseLocalWorkspace() {
   const selected = await desktopBridge?.chooseWorkspace?.();
-  if (selected) workspaceRoot.value = selected;
+  if (selected) {
+    workspaceRoot.value = selected;
+    workspaceEntries.value = [];
+    workspaceCurrentPath.value = '';
+    workspaceRootCount.value = 0;
+    if (contextView.value === 'resources') void loadWorkspaceDirectory('');
+  }
 }
 
 async function openLocalWorkspace() {
@@ -3203,9 +5622,25 @@ async function openLocalWorkspace() {
 }
 
 onMounted(async () => {
+  try {
+    const savedAppearance = JSON.parse(localStorage.getItem('panel-style') || '{}');
+    document.documentElement.style.setProperty(
+      '--panel-opacity',
+      String(Number.isFinite(savedAppearance.opacity) ? savedAppearance.opacity : 0.75),
+    );
+    document.documentElement.style.setProperty(
+      '--panel-blur',
+      `${Number.isFinite(savedAppearance.blur) ? savedAppearance.blur : 12}px`,
+    );
+  } catch {
+    // Keep the global appearance defaults when local settings are invalid.
+  }
+  document.documentElement.classList.toggle(
+    'dark-mode',
+    localStorage.getItem('dark-mode') === 'true',
+  );
   const footer = document.querySelector('body > footer');
   if (footer) (footer as HTMLElement).style.display = 'none';
-  loggedIn.value = !!getToken() && !!getUser();
   const savedMode = localStorage.getItem('workbench:defaultAgentMode') as AgentMode | null;
   if (savedMode && ['readonly', 'plan', 'execute'].includes(savedMode)) {
     defaultAgentMode.value = savedMode;
@@ -3218,28 +5653,37 @@ onMounted(async () => {
       applyTextZoom(savedIndex, false);
     }
   }
-  agentAvatar.value = localStorage.getItem(agentAvatarStorageKey.value) || '';
-  settingsForm.value = {
-    nickname: user.value?.nickname || '',
-    email: user.value?.email || '',
-    phone: user.value?.phone || '',
-    bio: user.value?.bio || '',
-  };
-  fetchSessions();
+  window.addEventListener('storage', handleStorageChange);
+  window.addEventListener(AUTH_CHANGED_EVENT, scheduleAuthenticationRefresh);
+  window.addEventListener('focus', handleWindowFocus);
+  await refreshAuthentication(true);
+  await fetchLocalFileGrants();
+  window.addEventListener('workbench:local-grants-changed', handleLocalGrantsChanged);
   window.addEventListener('keydown', handleShortcut);
   window.addEventListener('message', handleHostMessage);
   window.addEventListener('focus', refreshArticlesWhenActive);
+  window.addEventListener('resize', handleWindowResize);
+  document.addEventListener('pointerdown', restoreRendererFocus, true);
   document.addEventListener('visibilitychange', refreshArticlesWhenActive);
   articlePollTimer = window.setInterval(refreshArticlesWhenActive, 30000);
+  introMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+  introMotionQuery.addEventListener('change', handleIntroMotionPreference);
+  startIntroTypewriter();
   blogUrl.value = `${window.location.origin}/`;
   if (isDesktop.value) {
+    removeBrowserStateListener = desktopBridge?.onBrowserState?.(handleBrowserState) || null;
     try {
-      const [info, root] = await Promise.all([
+      const [info, root, windowState] = await Promise.all([
         desktopBridge?.getInfo?.(),
         desktopBridge?.getWorkspace?.(),
+        desktopBridge?.isWindowMaximized?.(),
       ]);
       desktopVersion.value = info?.appVersion ? `v${info.appVersion}` : '';
       workspaceRoot.value = root || '';
+      windowMaximized.value = Boolean(windowState?.maximized);
+      removeWindowStateListener = desktopBridge?.onWindowState?.((state) => {
+        windowMaximized.value = Boolean(state.maximized);
+      }) || null;
     } catch {
       // Desktop bridge is optional; browser mode keeps working unchanged.
     }
@@ -3250,10 +5694,24 @@ onUnmounted(() => {
   const footer = document.querySelector('body > footer');
   if (footer) (footer as HTMLElement).style.display = '';
   window.removeEventListener('keydown', handleShortcut);
+  window.removeEventListener('storage', handleStorageChange);
+  window.removeEventListener(AUTH_CHANGED_EVENT, scheduleAuthenticationRefresh);
+  window.removeEventListener('focus', handleWindowFocus);
+  window.removeEventListener('workbench:local-grants-changed', handleLocalGrantsChanged);
   window.removeEventListener('message', handleHostMessage);
   window.removeEventListener('focus', refreshArticlesWhenActive);
+  window.removeEventListener('resize', handleWindowResize);
+  document.removeEventListener('pointerdown', restoreRendererFocus, true);
   document.removeEventListener('visibilitychange', refreshArticlesWhenActive);
   if (articlePollTimer !== null) window.clearInterval(articlePollTimer);
+  if (authRefreshTimer !== null) window.clearTimeout(authRefreshTimer);
+  if (resourceCopyTimer !== null) window.clearTimeout(resourceCopyTimer);
+  introAnimationToken += 1;
+  introMotionQuery?.removeEventListener('change', handleIntroMotionPreference);
+  removeWindowStateListener?.();
+  removeBrowserStateListener?.();
+  browserResizeObserver?.disconnect();
+  if (browserOpen.value) void desktopBridge?.closeBrowser?.();
 });
 </script>
 
@@ -3279,6 +5737,66 @@ onUnmounted(() => {
     linear-gradient(145deg, #eef2f9 0%, #f8f9fc 48%, #eef1f7 100%);
 }
 
+.auth-gate {
+  position: fixed;
+  inset: 0;
+  z-index: 500;
+  overflow: auto;
+  background: #f3f5fa;
+}
+
+.auth-login {
+  background: #d8d5dd;
+}
+
+.auth-checking {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 9px;
+  color: #596076;
+  text-align: center;
+}
+
+.auth-gate-mark {
+  width: 52px;
+  height: 52px;
+  margin-bottom: 8px;
+  border: 1px solid rgba(82, 108, 242, 0.18);
+  border-radius: 16px;
+  display: grid;
+  place-items: center;
+  background:
+    radial-gradient(circle at 70% 20%, rgba(255, 255, 255, 0.92), transparent 42%),
+    #dbe1ff;
+  color: #4359d6;
+  font-family: Georgia, serif;
+  font-size: 24px;
+  font-weight: 700;
+}
+
+.auth-checking strong {
+  color: #30364b;
+  font-size: calc(var(--wb-font-scale) * 14px);
+}
+
+.auth-checking small {
+  color: #9299aa;
+  font-size: calc(var(--wb-font-scale) * 9px);
+}
+
+.auth-checking button {
+  margin-top: 8px;
+  padding: 7px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: #20263e;
+  color: white;
+  font: inherit;
+  font-size: calc(var(--wb-font-scale) * 8px);
+  cursor: pointer;
+}
+
 .workbench-glow {
   position: absolute;
   inset: -25% 10% 45%;
@@ -3290,6 +5808,7 @@ onUnmounted(() => {
 }
 
 .workbench-topbar {
+  -webkit-app-region: drag;
   height: clamp(54px, 4.2vh, 72px);
   width: 100%;
   margin: 0 auto 12px;
@@ -3297,6 +5816,19 @@ onUnmounted(() => {
   align-items: center;
   justify-content: space-between;
   padding: 0 4px;
+  user-select: none;
+}
+
+.workbench-topbar a,
+.workbench-topbar button,
+.workbench-topbar input,
+.workbench-topbar .font-zoom,
+.workbench-topbar .window-controls {
+  -webkit-app-region: no-drag;
+}
+
+.workbench-topbar.window-overlay-open {
+  -webkit-app-region: no-drag;
 }
 
 .topbar-leading,
@@ -3312,6 +5844,7 @@ onUnmounted(() => {
 }
 
 .topbar-actions {
+  min-width: 0;
   gap: 10px;
 }
 
@@ -3366,6 +5899,8 @@ onUnmounted(() => {
 
 .quiet-button,
 .workspace-button,
+.account-switch-button,
+.web-browser-button,
 .blog-button,
 .icon-button,
 .new-task-button,
@@ -3417,6 +5952,69 @@ onUnmounted(() => {
 .workspace-button:hover {
   border-color: rgba(91, 123, 255, 0.35);
   background: rgba(91, 123, 255, 0.11);
+}
+
+.account-switch-button {
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--wb-line);
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.58);
+  color: #666d82;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: calc(var(--wb-font-scale) * 9px);
+  font-weight: 600;
+  cursor: pointer;
+  transition: 160ms ease;
+}
+
+.account-switch-button:hover {
+  border-color: rgba(91, 123, 255, 0.24);
+  background: rgba(91, 123, 255, 0.07);
+  color: var(--wb-blue-deep);
+}
+
+.account-switch-button svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.7;
+}
+
+.web-browser-button {
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid rgba(55, 159, 109, 0.16);
+  border-radius: 9px;
+  background: rgba(238, 251, 244, 0.7);
+  color: #2f8060;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: calc(var(--wb-font-scale) * 9px);
+  font-weight: 600;
+  cursor: pointer;
+  transition: 160ms ease;
+}
+
+.web-browser-button:hover {
+  border-color: rgba(55, 159, 109, 0.3);
+  background: rgba(228, 248, 237, 0.92);
+}
+
+.web-browser-button svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.7;
 }
 
 .blog-button {
@@ -3490,6 +6088,73 @@ onUnmounted(() => {
   text-align: center;
 }
 
+.window-controls {
+  height: 32px;
+  margin-left: 2px;
+  padding-left: 9px;
+  border-left: 1px solid rgba(98, 106, 140, 0.13);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.window-controls button {
+  width: 31px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid rgba(98, 106, 140, 0.13);
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  background:
+    linear-gradient(145deg, rgba(255, 255, 255, 0.82), rgba(242, 245, 251, 0.7));
+  color: #72798d;
+  box-shadow:
+    0 2px 7px rgba(44, 53, 84, 0.05),
+    inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  cursor: pointer;
+  transition:
+    color 140ms ease,
+    border-color 140ms ease,
+    background 140ms ease,
+    transform 140ms ease,
+    box-shadow 140ms ease;
+}
+
+.window-controls button:hover {
+  border-color: rgba(91, 123, 255, 0.24);
+  background:
+    linear-gradient(145deg, rgba(245, 248, 255, 0.96), rgba(232, 238, 255, 0.88));
+  color: var(--wb-blue-deep);
+  transform: translateY(-1px);
+  box-shadow: 0 5px 12px rgba(72, 88, 145, 0.09);
+}
+
+.window-controls button.active {
+  border-color: rgba(91, 123, 255, 0.18);
+  background:
+    linear-gradient(145deg, rgba(91, 123, 255, 0.12), rgba(91, 123, 255, 0.055));
+  color: var(--wb-blue-deep);
+}
+
+.window-controls button.window-close:hover {
+  border-color: rgba(225, 75, 82, 0.25);
+  background:
+    linear-gradient(145deg, rgba(255, 241, 241, 0.98), rgba(255, 228, 229, 0.9));
+  color: #d74a52;
+  box-shadow: 0 5px 12px rgba(170, 53, 61, 0.1);
+}
+
+.window-controls svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
 .icon-button {
   width: 34px;
   height: 34px;
@@ -3546,6 +6211,21 @@ onUnmounted(() => {
 .workbench-context {
   min-width: 0;
   background: rgba(248, 249, 253, 0.76);
+}
+
+.workbench-layout > .workbench-nav {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+.workbench-layout > .workbench-main {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+.workbench-layout > .workbench-context {
+  grid-column: 3;
+  grid-row: 1;
 }
 
 .workbench-nav {
@@ -3926,6 +6606,7 @@ onUnmounted(() => {
 }
 
 .workbench-main {
+  position: relative;
   min-width: 0;
   min-height: 0;
   height: 100%;
@@ -3935,6 +6616,326 @@ onUnmounted(() => {
   background:
     linear-gradient(rgba(255, 255, 255, 0.76), rgba(255, 255, 255, 0.92)),
     radial-gradient(circle at 50% 0%, rgba(91, 123, 255, 0.06), transparent 38%);
+}
+
+.web-browser-shell {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  background: #f4f6fb;
+}
+
+.web-browser-tabs {
+  height: 35px;
+  flex-shrink: 0;
+  padding: 4px 8px 0;
+  border-bottom: 1px solid var(--wb-line);
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  background: rgba(239, 242, 248, 0.96);
+}
+
+.web-browser-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.web-browser-tab {
+  min-width: 120px;
+  max-width: 220px;
+  height: 30px;
+  flex: 0 1 180px;
+  border: 1px solid transparent;
+  border-bottom: 0;
+  border-radius: 9px 9px 0 0;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+}
+
+.web-browser-tab.active {
+  border-color: var(--wb-line);
+  background: #f8f9fc;
+}
+
+.web-browser-tab-main {
+  min-width: 0;
+  height: 100%;
+  flex: 1;
+  padding: 0 5px 0 8px;
+  border: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: transparent;
+  color: #7b8295;
+  font: inherit;
+  cursor: pointer;
+}
+
+.web-browser-tab.active .web-browser-tab-main {
+  color: #4e566c;
+}
+
+.web-browser-tab-main > span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: calc(var(--wb-font-scale) * 8px);
+}
+
+.web-browser-tab-main svg,
+.web-browser-tab-close svg,
+.web-browser-new-tab svg,
+.web-browser-tab-loading {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
+}
+
+.web-browser-tab-loading {
+  border: 2px solid rgba(91, 123, 255, 0.2);
+  border-top-color: var(--wb-blue);
+  border-radius: 50%;
+  animation: taskbar-spin 700ms linear infinite;
+}
+
+.web-browser-tab-close {
+  width: 22px;
+  height: 22px;
+  margin-right: 3px;
+  flex-shrink: 0;
+  border: 0;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  background: transparent;
+  color: #9ba1b0;
+  cursor: pointer;
+  opacity: 0;
+}
+
+.web-browser-tab:hover .web-browser-tab-close,
+.web-browser-tab.active .web-browser-tab-close {
+  opacity: 1;
+}
+
+.web-browser-tab-close:hover {
+  background: rgba(239, 68, 68, 0.08);
+  color: #c74949;
+}
+
+.web-browser-new-tab {
+  width: 28px;
+  height: 28px;
+  margin-bottom: 1px;
+  flex-shrink: 0;
+  border: 0;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  background: transparent;
+  color: #7b8295;
+  cursor: pointer;
+}
+
+.web-browser-new-tab:hover {
+  background: rgba(91, 123, 255, 0.08);
+  color: var(--wb-blue-deep);
+}
+
+.web-browser-toolbar {
+  flex-shrink: 0;
+  height: 50px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--wb-line);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  background: rgba(248, 249, 252, 0.96);
+}
+
+.web-browser-nav {
+  display: flex;
+  gap: 3px;
+}
+
+.web-browser-nav button,
+.web-browser-minimize,
+.web-browser-close {
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  background: transparent;
+  color: #747b8f;
+  cursor: pointer;
+}
+
+.web-browser-nav button:hover:not(:disabled),
+.web-browser-minimize:hover,
+.web-browser-close:hover {
+  background: rgba(91, 123, 255, 0.08);
+  color: var(--wb-blue-deep);
+}
+
+.web-browser-nav button:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+.web-browser-nav svg,
+.web-browser-minimize svg,
+.web-browser-close svg,
+.web-browser-lock svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
+}
+
+.web-browser-address {
+  height: 34px;
+  min-width: 0;
+  flex: 1;
+  padding: 0 10px;
+  border: 1px solid rgba(98, 106, 140, 0.15);
+  border-radius: 9px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  background: white;
+}
+
+.web-browser-lock {
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  color: #37a26f;
+}
+
+.web-browser-lock svg {
+  width: 12px;
+  height: 12px;
+}
+
+.web-browser-address input {
+  min-width: 0;
+  flex: 1;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: #51576b;
+  font: inherit;
+  font-size: calc(var(--wb-font-scale) * 9px);
+}
+
+.web-browser-save-button,
+.web-browser-agent-button {
+  height: 32px;
+  flex-shrink: 0;
+  padding: 0 10px;
+  border: 1px solid rgba(82, 108, 242, 0.17);
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: rgba(82, 108, 242, 0.06);
+  color: #526cf2;
+  font: inherit;
+  font-size: calc(var(--wb-font-scale) * 8px);
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.web-browser-save-button {
+  border-color: rgba(23, 128, 109, 0.18);
+  background: rgba(23, 128, 109, 0.07);
+  color: #177d69;
+  font: inherit;
+  font-size: calc(var(--wb-font-scale) * 8px);
+  font-weight: 650;
+}
+
+.web-browser-save-button svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.7;
+}
+
+.web-browser-agent-button > span {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #9aa2b4;
+}
+
+.web-browser-agent-button > span.active {
+  background: var(--wb-green);
+  box-shadow: 0 0 0 4px rgba(34, 197, 94, 0.09);
+}
+
+.web-browser-save-button:disabled,
+.web-browser-agent-button:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.web-browser-notice {
+  flex-shrink: 0;
+  min-height: 34px;
+  padding: 7px 12px;
+  border-bottom: 1px solid rgba(34, 197, 94, 0.12);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: rgba(239, 251, 244, 0.9);
+  color: #2f8060;
+  font-size: calc(var(--wb-font-scale) * 8px);
+}
+
+.web-browser-notice.error {
+  border-color: rgba(193, 72, 72, 0.13);
+  background: rgba(255, 246, 246, 0.94);
+  color: #b14f4f;
+}
+
+.web-browser-notice button {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.web-browser-viewport {
+  min-height: 0;
+  flex: 1;
+  background:
+    linear-gradient(135deg, rgba(238, 242, 250, 0.9), rgba(249, 250, 253, 0.96));
 }
 
 .main-scroll {
@@ -4013,12 +7014,39 @@ onUnmounted(() => {
   font-style: normal;
 }
 
+.intro-caret {
+  width: 0.075em;
+  height: 0.86em;
+  margin-left: 0.055em;
+  border-radius: 2px;
+  display: inline-block;
+  background: currentColor;
+  box-shadow: 0 0 10px rgba(91, 123, 255, 0.2);
+  vertical-align: -0.04em;
+  animation: intro-caret-blink 760ms steps(1, end) infinite;
+}
+
+.intro-caret.subtitle-caret {
+  height: 1.08em;
+  margin-left: 2px;
+  vertical-align: -0.16em;
+  box-shadow: 0 0 8px rgba(91, 123, 255, 0.15);
+}
+
+@keyframes intro-caret-blink {
+  0%, 48% { opacity: 1; }
+  49%, 100% { opacity: 0; }
+}
+
 .intro-block p {
-  max-width: 510px;
+  width: max-content;
+  min-height: 1.8em;
+  max-width: min(760px, 100%);
   margin: 0;
   color: #777e92;
   font-size: calc(var(--wb-font-scale) * 12px);
   line-height: 1.8;
+  white-space: nowrap;
   text-wrap: pretty;
 }
 
@@ -4334,11 +7362,30 @@ onUnmounted(() => {
   min-height: 0;
   flex: 1;
   overflow-y: auto;
+  overflow-anchor: none;
   overscroll-behavior: contain;
   scrollbar-width: thin;
   scrollbar-color: rgba(110, 120, 154, 0.35) transparent;
   scrollbar-gutter: stable;
   padding: 2px 4px 26px 1px;
+}
+
+.task-feed.is-streaming .event-assistant {
+  animation: none;
+  transition: none;
+  background-size: auto;
+}
+
+.task-feed.is-streaming .event-assistant::before,
+.task-feed.is-streaming .event-assistant::after,
+.task-feed.is-streaming .assistant-avatar,
+.task-feed.is-streaming .assistant-avatar::before,
+.task-feed.is-streaming .assistant-avatar::after {
+  animation: none;
+}
+
+.task-feed.is-streaming .event-assistant-row:hover .event-assistant {
+  transform: none;
 }
 
 .task-feed::-webkit-scrollbar {
@@ -4371,6 +7418,144 @@ onUnmounted(() => {
   to { opacity: 1; transform: translateY(0); }
 }
 
+@keyframes user-bubble-arrive {
+  from {
+    opacity: 0;
+    transform: translate3d(18px, 6px, 0) scale(0.94);
+  }
+  72% {
+    opacity: 1;
+    transform: translate3d(-1px, -1px, 0) scale(1.008);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes user-bubble-sheen {
+  from { left: -30%; opacity: 0; }
+  25% { opacity: 1; }
+  to { left: 112%; opacity: 0; }
+}
+
+@keyframes user-avatar-arrive {
+  from {
+    opacity: 0;
+    transform: scale(0.72) rotate(-8deg);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) rotate(0);
+  }
+}
+
+@keyframes assistant-row-arrive {
+  from {
+    opacity: 0;
+    transform: translate3d(-8px, 5px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes assistant-bubble-arrive {
+  from {
+    opacity: 0;
+    filter: blur(2px);
+    transform: scale(0.988);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0);
+    transform: scale(1);
+  }
+}
+
+@keyframes assistant-signal {
+  0%, 100% {
+    opacity: 0.18;
+    transform: scaleX(0.12);
+  }
+  18% { opacity: 0.95; }
+  58% {
+    opacity: 0.78;
+    transform: scaleX(1);
+  }
+  76% {
+    opacity: 0.25;
+    transform: scaleX(0.92);
+  }
+}
+
+@keyframes avatar-glint-loop {
+  0%, 78%, 100% {
+    opacity: 0;
+    transform: translateX(-120%);
+  }
+  82% { opacity: 1; }
+  96% {
+    opacity: 0;
+    transform: translateX(120%);
+  }
+}
+
+@keyframes avatar-ring-pulse {
+  0%, 100% {
+    opacity: 0.14;
+    transform: scale(0.96);
+  }
+  50% {
+    opacity: 0.52;
+    transform: scale(1.12);
+  }
+}
+
+@keyframes user-bubble-ambient {
+  from { background-position: 0 0, 0 0; }
+  to { background-position: 100% 60%, 80% 100%; }
+}
+
+@keyframes user-avatar-breathe {
+  0%, 100% { filter: saturate(0.96) brightness(1); }
+  50% { filter: saturate(1.14) brightness(1.055); }
+}
+
+@keyframes user-edge-pulse {
+  0%, 100% { opacity: 0.45; transform: scaleX(0.78); }
+  50% { opacity: 0.95; transform: scaleX(1); }
+}
+
+@keyframes agent-avatar-breathe {
+  0%, 100% { filter: saturate(0.96) brightness(1); }
+  50% { filter: saturate(1.12) brightness(1.045); }
+}
+
+@keyframes assistant-ambient {
+  from { background-position: 0 0, 0 0; }
+  to { background-position: 100% 80%, 80% 100%; }
+}
+
+@keyframes assistant-orb {
+  0%, 100% {
+    opacity: 0.62;
+    transform: translate3d(0, 0, 0) scale(0.92);
+  }
+  50% {
+    opacity: 1;
+    transform: translate3d(-18px, 16px, 0) scale(1.16);
+  }
+}
+
+@keyframes analysis-scan {
+  from { left: -38%; opacity: 0; }
+  18% { opacity: 0.8; }
+  82% { opacity: 0.8; }
+  to { left: 100%; opacity: 0; }
+}
+
 .event-user {
   width: 100%;
   display: flex;
@@ -4380,22 +7565,65 @@ onUnmounted(() => {
 }
 
 .event-user p {
+  position: relative;
   width: max-content;
   max-width: min(680px, calc(100% - 35px));
   margin: 0;
   padding: 11px 14px;
   border-radius: 14px 14px 4px 14px;
-  background: var(--wb-ink);
+  overflow: hidden;
+  isolation: isolate;
+  background:
+    radial-gradient(circle at 100% 0, rgba(100, 134, 255, 0.32), transparent 46%),
+    linear-gradient(135deg, #171b2e, #29345a);
+  background-size: 170% 170%, 150% 150%;
   color: white;
+  box-shadow:
+    0 9px 22px rgba(25, 31, 57, 0.13),
+    inset 0 1px 0 rgba(255, 255, 255, 0.09);
   font-size: calc(var(--wb-font-scale) * 11px);
   line-height: 1.7;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
   text-wrap: wrap;
+  animation:
+    user-bubble-arrive 520ms cubic-bezier(0.16, 0.9, 0.24, 1.08) backwards,
+    user-bubble-ambient 7.5s ease-in-out 650ms infinite alternate;
+  transition: transform 180ms ease, box-shadow 180ms ease;
+}
+
+.event-user p::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: -45% auto -45% -30%;
+  width: 28%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.2), transparent);
+  transform: skewX(-16deg);
+  animation: user-bubble-sheen 900ms ease-out 150ms both;
+  pointer-events: none;
+}
+
+.event-user p::after {
+  content: '';
+  position: absolute;
+  inset: auto 12px 0;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(142, 166, 255, 0.55), transparent);
+  animation: user-edge-pulse 4.2s ease-in-out 900ms infinite;
+  pointer-events: none;
+}
+
+.event-user p:hover {
+  transform: translateY(-1px);
+  box-shadow:
+    0 12px 27px rgba(25, 31, 57, 0.17),
+    inset 0 1px 0 rgba(255, 255, 255, 0.11);
 }
 
 .event-avatar,
 .event-symbol {
+  position: relative;
   width: 26px;
   height: 26px;
   flex-shrink: 0;
@@ -4408,12 +7636,47 @@ onUnmounted(() => {
 
 .event-avatar {
   order: 2;
+  isolation: isolate;
   background: rgba(91, 123, 255, 0.1);
   color: var(--wb-blue-deep);
-  overflow: hidden;
+  overflow: visible;
+  box-shadow:
+    0 0 0 1px rgba(91, 123, 255, 0.11),
+    0 5px 14px rgba(58, 74, 123, 0.09);
+  animation:
+    user-avatar-arrive 520ms cubic-bezier(0.18, 0.89, 0.32, 1.18) 90ms backwards,
+    user-avatar-breathe 4.6s ease-in-out 720ms infinite;
+  transition: transform 180ms ease, box-shadow 180ms ease;
+}
+
+.event-avatar::before,
+.assistant-avatar::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: -4px;
+  border: 1px solid rgba(91, 123, 255, 0.25);
+  border-radius: 11px;
+  opacity: 0.14;
+  transform: scale(0.96);
+  animation: avatar-ring-pulse 3.8s ease-in-out 120ms infinite;
+  pointer-events: none;
+}
+
+.event-avatar img,
+.assistant-avatar img {
+  border-radius: inherit;
+}
+
+.event-user:hover .event-avatar {
+  transform: rotate(3deg) scale(1.05);
+  box-shadow:
+    0 0 0 2px rgba(91, 123, 255, 0.12),
+    0 7px 17px rgba(58, 74, 123, 0.13);
 }
 
 .thinking-panel {
+  position: relative;
   width: 100%;
   max-width: min(820px, 94%);
   margin-bottom: 12px;
@@ -4424,6 +7687,19 @@ onUnmounted(() => {
     linear-gradient(145deg, rgba(91, 123, 255, 0.045), transparent 60%),
     rgba(248, 249, 253, 0.78);
   animation: event-enter 220ms ease-out both;
+}
+
+.thinking-panel:has(.thinking-label i.running)::after {
+  content: '';
+  position: absolute;
+  z-index: 2;
+  top: 0;
+  left: -38%;
+  width: 38%;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, rgba(91, 123, 255, 0.85), transparent);
+  animation: analysis-scan 1.45s ease-in-out infinite;
+  pointer-events: none;
 }
 
 .thinking-toggle {
@@ -4580,13 +7856,16 @@ onUnmounted(() => {
   display: flex;
   align-items: flex-start;
   gap: 9px;
+  animation: assistant-row-arrive 430ms cubic-bezier(0.2, 0.78, 0.24, 1) both;
 }
 
 .assistant-avatar {
+  position: relative;
   width: 26px;
   height: 26px;
   flex-shrink: 0;
-  overflow: hidden;
+  overflow: visible;
+  isolation: isolate;
   border-radius: 8px;
   display: grid;
   place-items: center;
@@ -4594,18 +7873,92 @@ onUnmounted(() => {
   color: var(--wb-blue-deep);
   font-size: calc(var(--wb-font-scale) * 8px);
   font-weight: 750;
+  box-shadow:
+    0 0 0 1px rgba(91, 123, 255, 0.12),
+    0 5px 15px rgba(65, 82, 148, 0.1);
+  animation: agent-avatar-breathe 4.2s ease-in-out 520ms infinite;
+  transition: transform 180ms ease, box-shadow 180ms ease;
+}
+
+.assistant-avatar::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  clip-path: inset(0 round 8px);
+  background: linear-gradient(115deg, transparent 30%, rgba(255, 255, 255, 0.34) 50%, transparent 70%);
+  transform: translateX(-120%);
+  animation: avatar-glint-loop 5.8s ease-in-out 650ms infinite;
+  pointer-events: none;
+}
+
+.event-assistant-row:hover .assistant-avatar {
+  transform: translateY(-1px) scale(1.04);
+  box-shadow:
+    0 0 0 2px rgba(91, 123, 255, 0.13),
+    0 8px 19px rgba(65, 82, 148, 0.15);
 }
 
 .event-assistant {
+  position: relative;
   min-width: 0;
   flex: 1;
   padding: 13px 15px;
+  overflow: hidden;
   border: 1px solid rgba(103, 111, 141, 0.1);
   border-radius: 4px 15px 15px 15px;
-  background: rgba(255, 255, 255, 0.74);
+  isolation: isolate;
+  background:
+    radial-gradient(circle at 0 0, rgba(91, 123, 255, 0.055), transparent 38%),
+    linear-gradient(145deg, rgba(255, 255, 255, 0.82), rgba(251, 252, 255, 0.7));
+  background-size: 170% 170%, 150% 150%;
   color: #50566b;
+  box-shadow:
+    0 8px 24px rgba(55, 65, 102, 0.055),
+    inset 0 1px 0 rgba(255, 255, 255, 0.72);
   font-size: calc(var(--wb-font-scale) * 12px);
   line-height: 1.8;
+  animation:
+    assistant-bubble-arrive 620ms cubic-bezier(0.16, 0.9, 0.24, 1.08) 70ms backwards,
+    assistant-ambient 8s ease-in-out 850ms infinite alternate;
+  transition: border-color 180ms ease, box-shadow 180ms ease, transform 180ms ease;
+}
+
+.event-assistant::before {
+  content: '';
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  left: 16px;
+  width: min(190px, 44%);
+  height: 2px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, transparent, rgba(91, 123, 255, 0.8), rgba(34, 197, 94, 0.42), transparent);
+  transform-origin: left center;
+  animation: assistant-signal 4.6s cubic-bezier(0.2, 0.8, 0.2, 1) 320ms infinite;
+  pointer-events: none;
+}
+
+.event-assistant::after {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  width: 150px;
+  height: 150px;
+  right: -95px;
+  top: -110px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(91, 123, 255, 0.1), transparent 68%);
+  animation: assistant-orb 6.8s ease-in-out infinite;
+  pointer-events: none;
+}
+
+.event-assistant-row:hover .event-assistant {
+  transform: translateY(-1px);
+  border-color: rgba(91, 123, 255, 0.14);
+  box-shadow:
+    0 12px 28px rgba(55, 65, 102, 0.075),
+    inset 0 1px 0 rgba(255, 255, 255, 0.78);
 }
 
 .event-artifact {
@@ -4687,7 +8040,7 @@ onUnmounted(() => {
   height: 5px;
   border-radius: 50%;
   background: var(--wb-blue);
-  animation: stream-dot 1.1s ease-in-out infinite;
+  animation: stream-dot 900ms ease-in-out infinite;
 }
 
 .stream-pulse span:nth-child(2) { animation-delay: 120ms; }
@@ -4700,8 +8053,12 @@ onUnmounted(() => {
 }
 
 @keyframes stream-dot {
-  0%, 100% { opacity: 0.3; transform: translateY(0); }
-  50% { opacity: 1; transform: translateY(-2px); }
+  0%, 100% { opacity: 0.28; transform: translateY(0) scale(0.82); }
+  50% {
+    opacity: 1;
+    transform: translateY(-3px) scale(1.18);
+    box-shadow: 0 3px 8px rgba(91, 123, 255, 0.24);
+  }
 }
 
 .workspace-view {
@@ -5064,6 +8421,56 @@ onUnmounted(() => {
   gap: 24px;
 }
 
+.capability-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+.capability-refresh-button {
+  height: 38px;
+  padding: 0 12px;
+  border: 1px solid var(--wb-line);
+  border-radius: 9px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  background: rgba(255, 255, 255, 0.62);
+  color: #697186;
+  font: inherit;
+  font-size: calc(var(--wb-font-scale) * 9px);
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.capability-refresh-button:hover:not(:disabled) {
+  border-color: rgba(91, 123, 255, 0.24);
+  background: rgba(91, 123, 255, 0.07);
+  color: var(--wb-blue-deep);
+}
+
+.capability-refresh-button:disabled {
+  opacity: 0.62;
+  cursor: progress;
+}
+
+.capability-refresh-button svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+}
+
+.capability-refresh-button svg.spinning {
+  animation: capability-refresh-spin 700ms linear infinite;
+}
+
+@keyframes capability-refresh-spin {
+  to { transform: rotate(360deg); }
+}
+
 .library-upload {
   height: 38px;
   padding: 0 14px;
@@ -5287,6 +8694,74 @@ onUnmounted(() => {
   fill: none;
   stroke: currentColor;
   stroke-width: 1.8;
+}
+
+.asset-workspace-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 7px;
+  padding: 5px;
+  border: 1px solid var(--wb-line);
+  border-radius: 13px;
+  background: rgba(239, 242, 248, 0.7);
+}
+
+.capability-review-notice {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid rgba(212, 154, 61, 0.24);
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: rgba(212, 154, 61, 0.07);
+  color: #8d6b31;
+  font-size: calc(var(--wb-font-scale) * 8px);
+}
+
+.capability-review-notice span {
+  font-weight: 700;
+}
+
+.capability-review-notice small {
+  color: #a08860;
+  font-size: inherit;
+}
+
+.asset-workspace-tabs button {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+  padding: 9px 10px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: #6f778a;
+  font: inherit;
+  font-size: calc(var(--wb-font-scale) * 9px);
+  font-weight: 650;
+  text-align: left;
+  cursor: pointer;
+}
+
+.asset-workspace-tabs button small {
+  overflow: hidden;
+  color: #a0a7b5;
+  font-size: calc(var(--wb-font-scale) * 7px);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.asset-workspace-tabs button.active {
+  background: rgba(255, 255, 255, 0.92);
+  color: var(--wb-blue-deep);
+  box-shadow: 0 5px 14px rgba(43, 55, 91, 0.07);
+}
+
+.asset-workspace-tabs button.active small {
+  color: #7e89a7;
 }
 
 .capability-kind-filters {
@@ -5549,6 +9024,17 @@ onUnmounted(() => {
   line-height: 1.6;
 }
 
+.capability-mapping-warning {
+  margin: -3px 0 9px;
+  padding: 7px 8px;
+  border: 1px solid rgba(190, 134, 45, 0.16);
+  border-radius: 8px;
+  background: rgba(214, 155, 55, 0.065);
+  color: #9a7136;
+  font-size: calc(var(--wb-font-scale) * 7.5px);
+  line-height: 1.5;
+}
+
 .capability-mapping {
   padding: 8px;
   border-radius: 8px;
@@ -5654,7 +9140,8 @@ onUnmounted(() => {
 }
 
 .capability-detail-panel,
-.capability-import-panel {
+.capability-import-panel,
+.capability-edit-panel {
   width: min(760px, calc(100vw - 32px));
   max-height: calc(100vh - 48px);
   padding: 22px;
@@ -5663,6 +9150,152 @@ onUnmounted(() => {
   border-radius: 18px;
   background: rgba(250, 251, 255, 0.98);
   box-shadow: 0 30px 100px rgba(23, 29, 52, 0.3);
+}
+
+.capability-edit-panel {
+  width: min(860px, calc(100vw - 40px));
+  height: min(720px, calc(100vh - 40px));
+  display: flex;
+  flex-direction: column;
+}
+
+.capability-edit-field {
+  min-height: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.capability-edit-field > span {
+  color: #8f95a5;
+  font-size: calc(var(--wb-font-scale) * 9px);
+}
+
+.capability-edit-field textarea {
+  width: 100%;
+  min-height: 260px;
+  flex: 1;
+  padding: 14px;
+  border: 1px solid rgba(98, 106, 140, 0.14);
+  border-radius: 11px;
+  outline: none;
+  resize: none;
+  background: rgba(249, 250, 253, 0.84);
+  color: #4d5367;
+  font: inherit;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: calc(var(--wb-font-scale) * 9px);
+  line-height: 1.65;
+}
+
+.capability-edit-field textarea:focus {
+  border-color: rgba(91, 123, 255, 0.35);
+  box-shadow: 0 0 0 3px rgba(91, 123, 255, 0.07);
+}
+
+.capability-mapping-editor {
+  margin-top: 10px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.capability-mapping-editor label {
+  display: grid;
+  gap: 4px;
+  color: #8f95a5;
+  font-size: calc(var(--wb-font-scale) * 8px);
+}
+
+.capability-mapping-editor input {
+  width: 100%;
+  height: 32px;
+  padding: 0 9px;
+  border: 1px solid rgba(98, 106, 140, 0.14);
+  border-radius: 8px;
+  outline: none;
+  background: rgba(249, 250, 253, 0.84);
+  color: #4d5367;
+  font: inherit;
+  font-size: calc(var(--wb-font-scale) * 8px);
+}
+
+.capability-mapping-editor input:focus {
+  border-color: rgba(91, 123, 255, 0.35);
+}
+
+.capability-use-suggestions {
+  grid-column: 1 / -1;
+  justify-self: start;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid rgba(91, 123, 255, 0.16);
+  border-radius: 7px;
+  background: rgba(91, 123, 255, 0.07);
+  color: #5369c6;
+  font: inherit;
+  font-size: calc(var(--wb-font-scale) * 7.5px);
+  cursor: pointer;
+}
+
+.capability-permission-panel {
+  width: min(430px, calc(100vw - 32px));
+  padding: 30px;
+  border: 1px solid rgba(98, 106, 140, 0.14);
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.96);
+  box-shadow: 0 24px 80px rgba(35, 43, 75, 0.18);
+  text-align: center;
+}
+
+.capability-permission-icon {
+  width: 48px;
+  height: 48px;
+  margin: 0 auto 18px;
+  border: 1px solid rgba(198, 64, 64, 0.14);
+  border-radius: 14px;
+  display: grid;
+  place-items: center;
+  background: rgba(198, 64, 64, 0.06);
+  color: #bf5151;
+}
+
+.capability-permission-icon svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
+}
+
+.capability-permission-panel h2 {
+  margin: 9px 0 8px;
+  color: #343a4e;
+  font-size: calc(var(--wb-font-scale) * 16px);
+  line-height: 1.45;
+}
+
+.capability-permission-panel p {
+  margin: 0;
+  color: #9298a7;
+  font-size: calc(var(--wb-font-scale) * 9px);
+  line-height: 1.65;
+}
+
+.capability-permission-panel > button {
+  height: 34px;
+  margin-top: 20px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 8px;
+  background: #20263e;
+  color: white;
+  font: inherit;
+  font-size: calc(var(--wb-font-scale) * 9px);
+  cursor: pointer;
 }
 
 .capability-detail-head {
@@ -6168,7 +9801,10 @@ onUnmounted(() => {
 .composer {
   position: relative;
   flex-shrink: 0;
+  width: calc(100% - clamp(44px, 8vw, 152px));
+  max-width: 1120px;
   margin: 0 clamp(22px, 4vw, 76px) clamp(18px, 2.2vh, 28px);
+  margin-inline: auto;
   padding: 11px 12px 8px;
   border: 1px solid rgba(91, 123, 255, 0.2);
   border-radius: 15px;
@@ -6520,6 +10156,600 @@ onUnmounted(() => {
   white-space: nowrap;
 }
 
+.resource-explorer {
+  min-height: 0;
+  margin-top: 11px;
+  display: flex;
+  flex-direction: column;
+}
+
+.resource-toolbar {
+  min-height: 38px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 1px 9px;
+  border-bottom: 1px solid rgba(93, 105, 142, 0.1);
+}
+
+.resource-toolbar > div:first-child {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.resource-toolbar strong {
+  color: #454c62;
+  font-size: calc(var(--wb-font-scale) * 10px);
+  font-weight: 680;
+}
+
+.resource-toolbar small {
+  color: #9a9faf;
+  font-size: calc(var(--wb-font-scale) * 7.5px);
+}
+
+.resource-toolbar-actions,
+.resource-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.resource-toolbar-actions button,
+.resource-row-actions button,
+.resource-search button,
+.resource-location button {
+  border: 0;
+  display: grid;
+  place-items: center;
+  background: transparent;
+  color: #8a91a4;
+  cursor: pointer;
+}
+
+.resource-toolbar-actions button {
+  width: 27px;
+  height: 27px;
+  border: 1px solid rgba(99, 109, 143, 0.11);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.58);
+  transition: color 150ms ease, border-color 150ms ease, background 150ms ease;
+}
+
+.resource-toolbar-actions button:hover,
+.resource-row-actions button:hover {
+  color: var(--wb-blue-deep);
+  border-color: rgba(91, 123, 255, 0.2);
+  background: rgba(91, 123, 255, 0.07);
+}
+
+.resource-toolbar-actions svg,
+.resource-row-actions svg,
+.resource-search svg,
+.resource-empty-mark svg {
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.resource-toolbar-actions button.spinning svg {
+  animation: resource-spin 800ms linear infinite;
+}
+
+.resource-search {
+  height: 35px;
+  margin-top: 10px;
+  padding: 0 8px 0 10px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  border: 1px solid rgba(100, 111, 146, 0.12);
+  border-radius: 10px;
+  background:
+    linear-gradient(90deg, rgba(91, 123, 255, 0.035), transparent 45%),
+    rgba(255, 255, 255, 0.7);
+  color: #9aa0b0;
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+
+.resource-search:focus-within {
+  border-color: rgba(91, 123, 255, 0.28);
+  box-shadow: 0 0 0 3px rgba(91, 123, 255, 0.07);
+}
+
+.resource-search input {
+  min-width: 0;
+  flex: 1;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: #4f566b;
+  font: inherit;
+  font-size: calc(var(--wb-font-scale) * 8.5px);
+}
+
+.resource-search input::placeholder {
+  color: #a8adba;
+}
+
+.resource-search button {
+  width: 20px;
+  height: 20px;
+}
+
+.resource-scopes {
+  margin-top: 8px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.resource-scopes button {
+  min-width: 0;
+  height: 29px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  background: rgba(232, 235, 243, 0.58);
+  color: #858c9e;
+  font: inherit;
+  font-size: calc(var(--wb-font-scale) * 7.5px);
+  cursor: pointer;
+  transition: 150ms ease;
+}
+
+.resource-scopes button:hover {
+  color: #555d72;
+  background: rgba(226, 230, 241, 0.82);
+}
+
+.resource-scopes button.active {
+  border-color: rgba(91, 123, 255, 0.17);
+  background: rgba(91, 123, 255, 0.09);
+  color: var(--wb-blue-deep);
+  font-weight: 650;
+}
+
+.resource-scopes span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.resource-scopes small {
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  background: rgba(255, 255, 255, 0.64);
+  color: #9298a9;
+  font-size: calc(var(--wb-font-scale) * 7px);
+}
+
+.resource-scopes button.active small {
+  background: rgba(91, 123, 255, 0.12);
+  color: var(--wb-blue-deep);
+}
+
+.resource-location {
+  margin-top: 8px;
+  padding: 8px 9px;
+  border: 1px solid rgba(91, 123, 255, 0.12);
+  border-radius: 9px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background:
+    radial-gradient(circle at 100% 0, rgba(91, 123, 255, 0.09), transparent 52%),
+    rgba(248, 250, 255, 0.78);
+}
+
+.resource-location > span {
+  min-width: 0;
+  flex: 1;
+  display: grid;
+  gap: 2px;
+}
+
+.resource-location small {
+  color: #9da3b3;
+  font-size: calc(var(--wb-font-scale) * 7px);
+}
+
+.resource-location strong {
+  overflow: hidden;
+  color: #61697f;
+  font-family: 'Cascadia Code', 'SFMono-Regular', Consolas, monospace;
+  font-size: calc(var(--wb-font-scale) * 7.5px);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.resource-location button {
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid rgba(91, 123, 255, 0.14);
+  border-radius: 6px;
+  color: var(--wb-blue-deep);
+  font: inherit;
+  font-size: calc(var(--wb-font-scale) * 7px);
+}
+
+.resource-crumbs {
+  margin-top: 6px;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.resource-crumbs::-webkit-scrollbar {
+  display: none;
+}
+
+.resource-crumbs button {
+  min-width: 0;
+  max-width: 92px;
+  height: 21px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 5px;
+  flex: 0 0 auto;
+  overflow: hidden;
+  background: transparent;
+  color: #9aa0af;
+  font: inherit;
+  font-size: calc(var(--wb-font-scale) * 7px);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.resource-crumbs button + button::before {
+  content: '/';
+  margin-right: 7px;
+  color: #c2c6d0;
+}
+
+.resource-crumbs button:hover,
+.resource-crumbs button.active {
+  background: rgba(91, 123, 255, 0.07);
+  color: #59647e;
+}
+
+.local-access-auto-note {
+  min-width: 0;
+  margin-top: 8px;
+  padding: 8px;
+  border: 1px solid rgba(91, 123, 255, 0.12);
+  border-radius: 9px;
+  display: grid;
+  grid-template-columns: 27px minmax(0, 1fr);
+  align-items: center;
+  gap: 7px;
+  background:
+    linear-gradient(110deg, rgba(91, 123, 255, 0.055), transparent 62%),
+    rgba(255, 255, 255, 0.55);
+}
+
+.local-access-auto-note > span:nth-child(2) {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.local-access-auto-note strong {
+  color: #59647e;
+  font-size: calc(var(--wb-font-scale) * 7.8px);
+  font-weight: 620;
+}
+
+.local-access-auto-note small {
+  color: #959dad;
+  font-size: calc(var(--wb-font-scale) * 6.8px);
+  line-height: 1.45;
+}
+
+.agent-access-mark {
+  width: 27px;
+  height: 27px;
+  border: 1px solid rgba(96, 105, 137, 0.12);
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  background: rgba(255, 255, 255, 0.62);
+  color: #7d8599;
+  font-family: 'Cascadia Code', 'SFMono-Regular', Consolas, monospace;
+  font-size: calc(var(--wb-font-scale) * 8px);
+  font-weight: 750;
+}
+
+.agent-grants {
+  margin-top: 6px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.agent-grants::-webkit-scrollbar {
+  display: none;
+}
+
+.agent-grants > span {
+  flex: 0 0 auto;
+  color: #9ca2b0;
+  font-size: calc(var(--wb-font-scale) * 6.6px);
+}
+
+.agent-grants button {
+  max-width: 178px;
+  height: 22px;
+  padding: 0 5px 0 7px;
+  border: 1px solid rgba(34, 177, 103, 0.13);
+  border-radius: 999px;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow: hidden;
+  background: rgba(34, 197, 94, 0.055);
+  color: #42805f;
+  font: inherit;
+  font-size: calc(var(--wb-font-scale) * 6.6px);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.agent-grants button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.agent-grants svg {
+  width: 9px;
+  height: 9px;
+  flex: 0 0 auto;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+}
+
+.resource-error {
+  margin: 8px 0 0;
+  padding: 7px 8px;
+  border-left: 2px solid #d49a3d;
+  border-radius: 4px 7px 7px 4px;
+  background: rgba(212, 154, 61, 0.08);
+  color: #96681f;
+  font-size: calc(var(--wb-font-scale) * 7.5px);
+  line-height: 1.5;
+}
+
+.resource-list {
+  min-height: 128px;
+  max-height: clamp(250px, calc(100vh - 395px), 560px);
+  margin-top: 8px;
+  overflow-y: auto;
+  border-top: 1px solid rgba(99, 109, 143, 0.09);
+  border-bottom: 1px solid rgba(99, 109, 143, 0.09);
+  scrollbar-width: thin;
+  scrollbar-color: rgba(110, 120, 154, 0.25) transparent;
+}
+
+.resource-row {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: stretch;
+  border-bottom: 1px solid rgba(99, 109, 143, 0.075);
+  background: transparent;
+  transition: background 150ms ease;
+}
+
+.resource-row:last-child {
+  border-bottom: 0;
+}
+
+.resource-row:hover {
+  background: rgba(91, 123, 255, 0.045);
+}
+
+.resource-open {
+  min-width: 0;
+  min-height: 52px;
+  padding: 7px 4px 7px 3px;
+  border: 0;
+  display: grid;
+  grid-template-columns: 31px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+
+.resource-kind {
+  width: 31px;
+  height: 34px;
+  border: 1px solid rgba(91, 123, 255, 0.11);
+  border-radius: 7px 7px 7px 3px;
+  display: grid;
+  place-items: center;
+  background:
+    linear-gradient(145deg, rgba(91, 123, 255, 0.1), rgba(91, 123, 255, 0.025)),
+    rgba(255, 255, 255, 0.58);
+  color: var(--wb-blue-deep);
+  font-family: 'Cascadia Code', 'SFMono-Regular', Consolas, monospace;
+  font-size: calc(var(--wb-font-scale) * 6.5px);
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.resource-kind.kind-article {
+  border-color: rgba(34, 197, 94, 0.14);
+  background: rgba(34, 197, 94, 0.07);
+  color: #278b58;
+}
+
+.resource-kind.kind-directory {
+  border-color: rgba(212, 154, 61, 0.16);
+  background: rgba(212, 154, 61, 0.08);
+  color: #a57426;
+}
+
+.resource-kind.kind-drive {
+  border-color: rgba(91, 123, 255, 0.17);
+  background:
+    linear-gradient(145deg, rgba(91, 123, 255, 0.12), rgba(91, 123, 255, 0.03)),
+    rgba(255, 255, 255, 0.62);
+  color: var(--wb-blue-deep);
+}
+
+.resource-kind.kind-location {
+  border-color: rgba(34, 177, 103, 0.14);
+  background: rgba(34, 197, 94, 0.065);
+  color: #278a57;
+}
+
+.resource-kind.kind-code {
+  border-color: rgba(91, 123, 255, 0.17);
+}
+
+.resource-copy {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.resource-copy strong {
+  overflow: hidden;
+  color: #50586d;
+  font-size: calc(var(--wb-font-scale) * 8.5px);
+  font-weight: 620;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.resource-path {
+  overflow: hidden;
+  color: #8c94a6;
+  font-family: 'Cascadia Code', 'SFMono-Regular', Consolas, monospace;
+  font-size: calc(var(--wb-font-scale) * 6.7px);
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.resource-detail {
+  overflow: hidden;
+  color: #a5aab8;
+  font-size: calc(var(--wb-font-scale) * 6.7px);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.resource-row-actions {
+  padding-right: 2px;
+  opacity: 0.55;
+  transition: opacity 150ms ease;
+}
+
+.resource-row:hover .resource-row-actions,
+.resource-row-actions:focus-within {
+  opacity: 1;
+}
+
+.resource-row-actions button {
+  width: 23px;
+  height: 23px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+}
+
+.resource-row-actions button.copied {
+  color: #258e5b;
+  background: rgba(34, 197, 94, 0.08);
+}
+
+.resource-empty {
+  min-height: 136px;
+  padding: 20px 13px;
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 5px;
+  color: #9ba1b1;
+  text-align: center;
+}
+
+.resource-empty strong {
+  color: #626a7e;
+  font-size: calc(var(--wb-font-scale) * 8.5px);
+  font-weight: 620;
+}
+
+.resource-empty small {
+  max-width: 220px;
+  color: #a1a6b4;
+  font-size: calc(var(--wb-font-scale) * 7px);
+  line-height: 1.55;
+}
+
+.resource-empty-mark {
+  width: 34px;
+  height: 30px;
+  margin-bottom: 2px;
+  border: 1px solid rgba(91, 123, 255, 0.13);
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  background: rgba(91, 123, 255, 0.055);
+  color: var(--wb-blue-deep);
+}
+
+.resource-loader {
+  width: 20px;
+  height: 20px;
+  margin-bottom: 5px;
+  border: 2px solid rgba(91, 123, 255, 0.15);
+  border-top-color: var(--wb-blue);
+  border-radius: 50%;
+  animation: resource-spin 750ms linear infinite;
+}
+
+.resource-footer {
+  padding: 7px 1px 0;
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  color: #a2a7b4;
+  font-size: calc(var(--wb-font-scale) * 6.8px);
+}
+
+@keyframes resource-spin {
+  to { transform: rotate(360deg); }
+}
+
 .mode-card {
   padding: 11px;
 }
@@ -6828,7 +11058,8 @@ onUnmounted(() => {
   gap: 7px;
 }
 
-.artifact-actions a {
+.artifact-actions a,
+.artifact-actions button {
   height: 28px;
   padding: 0 10px;
   border: 1px solid var(--wb-line);
@@ -6838,15 +11069,20 @@ onUnmounted(() => {
   color: #666e83;
   font-size: calc(var(--wb-font-scale) * 7px);
   text-decoration: none;
+  background: transparent;
+  font-family: inherit;
+  cursor: pointer;
 }
 
-.artifact-actions a:first-child {
+.artifact-actions a:first-child,
+.artifact-actions button:first-child {
   border-color: #2c3347;
   background: #2c3347;
   color: white;
 }
 
-.artifact-actions a:hover {
+.artifact-actions a:hover,
+.artifact-actions button:hover {
   border-color: rgba(91, 123, 255, 0.32);
 }
 
@@ -8382,6 +12618,7 @@ onUnmounted(() => {
 }
 
 .blog-overlay {
+  -webkit-app-region: no-drag;
   position: fixed;
   inset: 0;
   z-index: 90;
@@ -8393,6 +12630,7 @@ onUnmounted(() => {
 }
 
 .blog-window {
+  -webkit-app-region: no-drag;
   width: min(1180px, calc(100vw - 40px));
   height: calc(100vh - 40px);
   overflow: hidden;
@@ -8405,6 +12643,7 @@ onUnmounted(() => {
 }
 
 .blog-window-head {
+  -webkit-app-region: no-drag;
   height: 52px;
   flex-shrink: 0;
   display: flex;
@@ -8433,6 +12672,7 @@ onUnmounted(() => {
 }
 
 .blog-window-actions {
+  -webkit-app-region: no-drag;
   display: flex;
   align-items: center;
   gap: 5px;
@@ -8440,6 +12680,7 @@ onUnmounted(() => {
 
 .blog-window-actions a,
 .blog-window-actions button {
+  -webkit-app-region: no-drag;
   height: 30px;
   border: 1px solid var(--wb-line);
   border-radius: 8px;
@@ -8509,6 +12750,14 @@ onUnmounted(() => {
     display: none;
   }
 
+  .desktop-state {
+    display: none;
+  }
+
+  .topbar-actions {
+    gap: 6px;
+  }
+
   .workbench-layout {
     grid-template-columns: 210px minmax(430px, 1fr);
   }
@@ -8544,6 +12793,16 @@ onUnmounted(() => {
   .workbench-topbar {
     height: 48px;
     padding: 0 2px;
+  }
+
+  .window-controls {
+    padding-left: 5px;
+    gap: 3px;
+  }
+
+  .window-controls button {
+    width: 28px;
+    height: 27px;
   }
 
   .breadcrumb > span:not(.breadcrumb-mark),
@@ -8606,6 +12865,12 @@ onUnmounted(() => {
 
   .intro-block h1 {
     font-size: clamp(calc(var(--wb-font-scale) * 38px), 12vw, calc(var(--wb-font-scale) * 55px));
+  }
+
+  .intro-block p {
+    min-height: 5.4em;
+    max-width: 100%;
+    white-space: normal;
   }
 
   .composer {
@@ -8677,10 +12942,15 @@ onUnmounted(() => {
   }
 
   .capability-detail-panel,
-  .capability-import-panel {
+  .capability-import-panel,
+  .capability-edit-panel {
     width: calc(100vw - 20px);
     max-height: calc(100vh - 20px);
     padding: 16px;
+  }
+
+  .capability-mapping-editor {
+    grid-template-columns: 1fr;
   }
 
   .section-title-row > span,
@@ -8700,6 +12970,18 @@ onUnmounted(() => {
 
   .workbench-context {
     width: calc(100vw - 20px);
+  }
+
+  .resource-scopes {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .resource-footer span:last-child {
+    display: none;
+  }
+
+  .resource-list {
+    max-height: calc(100vh - 390px);
   }
 }
 
@@ -8736,7 +13018,7 @@ onUnmounted(() => {
   }
 
   .intro-block p {
-    max-width: 680px;
+    max-width: 760px;
     font-size: clamp(calc(var(--wb-font-scale) * 12px), 0.72vw, calc(var(--wb-font-scale) * 16px));
   }
 
@@ -8892,6 +13174,46 @@ onUnmounted(() => {
   background: rgba(25, 28, 41, 0.92);
 }
 
+:global(.dark-mode .window-controls) {
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
+:global(.dark-mode .window-controls button) {
+  border-color: rgba(255, 255, 255, 0.08);
+  background:
+    linear-gradient(145deg, rgba(49, 54, 74, 0.86), rgba(34, 38, 54, 0.78));
+  color: #b9c0d0;
+  box-shadow:
+    0 2px 8px rgba(0, 0, 0, 0.12),
+    inset 0 1px 0 rgba(255, 255, 255, 0.045);
+}
+
+:global(.dark-mode .window-controls button:hover) {
+  border-color: rgba(117, 145, 255, 0.23);
+  background: rgba(91, 123, 255, 0.13);
+  color: #c8d1ff;
+}
+
+:global(.dark-mode .workspace-window-minimize),
+:global(.dark-mode .workspace-desktop-launchers button) {
+  border-color: rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.05);
+  color: #c8cfde;
+}
+
+:global(.dark-mode .workspace-window-minimize:hover),
+:global(.dark-mode .workspace-desktop-launchers button:hover) {
+  border-color: rgba(117, 145, 255, 0.24);
+  background: rgba(91, 123, 255, 0.12);
+  color: #c9d3ff;
+}
+
+:global(.dark-mode .window-controls button.window-close:hover) {
+  border-color: rgba(239, 98, 105, 0.2);
+  background: rgba(194, 62, 69, 0.16);
+  color: #ffabb0;
+}
+
 :global(.dark-mode .workbench-main) {
   background:
     linear-gradient(rgba(20, 22, 33, 0.82), rgba(20, 22, 33, 0.94)),
@@ -8996,6 +13318,124 @@ onUnmounted(() => {
   color: #e7eaf3;
 }
 
+:global(.dark-mode .resource-search),
+:global(.dark-mode .resource-toolbar-actions button),
+:global(.dark-mode .resource-location) {
+  border-color: rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.035);
+}
+
+:global(.dark-mode .resource-search input),
+:global(.dark-mode .resource-toolbar strong),
+:global(.dark-mode .resource-copy strong),
+:global(.dark-mode .resource-location strong),
+:global(.dark-mode .resource-empty strong) {
+  color: #dce1ec;
+}
+
+:global(.dark-mode .resource-toolbar small),
+:global(.dark-mode .resource-path),
+:global(.dark-mode .resource-detail),
+:global(.dark-mode .resource-location small),
+:global(.dark-mode .resource-footer),
+:global(.dark-mode .resource-empty small) {
+  color: #929bad;
+}
+
+:global(.dark-mode .resource-toolbar) {
+  border-color: rgba(255, 255, 255, 0.07);
+}
+
+:global(.dark-mode .resource-scopes button) {
+  background: rgba(255, 255, 255, 0.04);
+  color: #9ca4b7;
+}
+
+:global(.dark-mode .resource-scopes button:hover) {
+  background: rgba(255, 255, 255, 0.07);
+  color: #dce1ec;
+}
+
+:global(.dark-mode .resource-scopes button.active) {
+  border-color: rgba(117, 145, 255, 0.22);
+  background: rgba(91, 123, 255, 0.13);
+  color: #b9c5ff;
+}
+
+:global(.dark-mode .resource-scopes small) {
+  background: rgba(255, 255, 255, 0.055);
+  color: #aeb5c5;
+}
+
+:global(.dark-mode .resource-kind) {
+  border-color: rgba(117, 145, 255, 0.16);
+  background: rgba(91, 123, 255, 0.09);
+  color: #b9c5ff;
+}
+
+:global(.dark-mode .resource-kind.kind-article) {
+  border-color: rgba(72, 201, 128, 0.15);
+  background: rgba(34, 197, 94, 0.08);
+  color: #86dbab;
+}
+
+:global(.dark-mode .resource-kind.kind-directory) {
+  border-color: rgba(212, 154, 61, 0.17);
+  background: rgba(212, 154, 61, 0.09);
+  color: #dfb56f;
+}
+
+:global(.dark-mode .resource-kind.kind-drive) {
+  border-color: rgba(117, 145, 255, 0.2);
+  background: rgba(91, 123, 255, 0.1);
+  color: #b9c5ff;
+}
+
+:global(.dark-mode .resource-kind.kind-location) {
+  border-color: rgba(72, 201, 128, 0.16);
+  background: rgba(34, 197, 94, 0.08);
+  color: #86dbab;
+}
+
+:global(.dark-mode .agent-access-mark) {
+  border-color: rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.045);
+  color: #aeb5c5;
+}
+
+:global(.dark-mode .local-access-auto-note strong) {
+  color: #dce1ec;
+}
+
+:global(.dark-mode .local-access-auto-note small),
+:global(.dark-mode .agent-grants > span) {
+  color: #929bad;
+}
+
+:global(.dark-mode .agent-grants button) {
+  border-color: rgba(72, 201, 128, 0.15);
+  background: rgba(34, 197, 94, 0.055);
+  color: #8ed7ad;
+}
+
+:global(.dark-mode .resource-row:hover) {
+  background: rgba(91, 123, 255, 0.075);
+}
+
+:global(.dark-mode .resource-list) {
+  border-color: rgba(255, 255, 255, 0.07);
+}
+
+:global(.dark-mode .resource-row) {
+  border-color: rgba(255, 255, 255, 0.055);
+}
+
+:global(.dark-mode .resource-error) {
+  border-color: #b98e42;
+  background: rgba(212, 154, 61, 0.09);
+  color: #d9bd88;
+}
+
 :global(.dark-mode .artifact-preview-title > span) {
   color: #b8bfd0;
 }
@@ -9006,12 +13446,14 @@ onUnmounted(() => {
   background: rgba(91, 123, 255, 0.1);
 }
 
-:global(.dark-mode .artifact-actions a) {
+:global(.dark-mode .artifact-actions a),
+:global(.dark-mode .artifact-actions button) {
   border-color: rgba(255, 255, 255, 0.1);
   color: #c4cad8;
 }
 
-:global(.dark-mode .artifact-actions a:first-child) {
+:global(.dark-mode .artifact-actions a:first-child),
+:global(.dark-mode .artifact-actions button:first-child) {
   border-color: #4d5b80;
   background: #4d5b80;
   color: white;
@@ -9036,11 +13478,13 @@ onUnmounted(() => {
   color: white;
 }
 
-:global(.dark-mode .capability-card),
-:global(.dark-mode .capability-search),
-:global(.dark-mode .capability-kind-filters button),
-:global(.dark-mode .capability-detail-panel),
-:global(.dark-mode .capability-import-panel) {
+  :global(.dark-mode .capability-card),
+  :global(.dark-mode .capability-search),
+  :global(.dark-mode .capability-kind-filters button),
+  :global(.dark-mode .capability-refresh-button),
+  :global(.dark-mode .capability-detail-panel),
+:global(.dark-mode .capability-import-panel),
+:global(.dark-mode .capability-edit-panel) {
   background: rgba(30, 34, 48, 0.96);
 }
 
@@ -9055,9 +13499,27 @@ onUnmounted(() => {
   background: rgba(255, 255, 255, 0.055);
 }
 
+  :global(.dark-mode .capability-mapping-warning) {
+    border-color: rgba(214, 155, 55, 0.22);
+    background: rgba(214, 155, 55, 0.09);
+    color: #d7b477;
+  }
+
+  :global(.dark-mode .capability-review-notice) {
+    border-color: rgba(214, 155, 55, 0.22);
+    background: rgba(214, 155, 55, 0.09);
+    color: #d7b477;
+  }
+
+  :global(.dark-mode .capability-review-notice small) {
+    color: #b99d70;
+  }
+
 :global(.dark-mode .mapping-tool),
 :global(.dark-mode .capability-import-panel input),
 :global(.dark-mode .capability-import-panel textarea),
+:global(.dark-mode .capability-mapping-editor input),
+:global(.dark-mode .capability-edit-field textarea),
 :global(.dark-mode .capability-import-detected > span) {
   border-color: rgba(255, 255, 255, 0.08);
   background: rgba(18, 21, 32, 0.9);
@@ -9073,6 +13535,29 @@ onUnmounted(() => {
 :global(.dark-mode .avatar-setting-item),
 :global(.dark-mode .article-search-bar) {
   background: rgba(31, 35, 49, 0.86);
+}
+
+:global(.dark-mode .event-user p) {
+  background:
+    radial-gradient(circle at 100% 0, rgba(105, 132, 255, 0.24), transparent 48%),
+    linear-gradient(135deg, #202641, #303b61);
+  box-shadow:
+    0 10px 24px rgba(0, 0, 0, 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, 0.1);
+}
+
+:global(.dark-mode .event-assistant) {
+  border-color: rgba(137, 151, 191, 0.09);
+  background:
+    radial-gradient(circle at 0 0, rgba(91, 123, 255, 0.07), transparent 38%),
+    rgba(31, 35, 49, 0.9);
+  box-shadow:
+    0 10px 26px rgba(0, 0, 0, 0.1),
+    inset 0 1px 0 rgba(255, 255, 255, 0.035);
+}
+
+:global(.dark-mode .assistant-avatar) {
+  background: rgba(91, 123, 255, 0.13);
 }
 
 :global(.dark-mode .thinking-label),
@@ -9133,6 +13618,431 @@ onUnmounted(() => {
 
 :global(.dark-mode) .workflow-canvas {
   background-image: radial-gradient(rgba(174, 185, 218, 0.15) 0.7px, transparent 0.7px);
+}
+
+.brand-copy {
+  min-width: 0;
+  flex: 1;
+}
+
+.sidebar-collapse-button,
+.context-hide-button {
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  border: 1px solid var(--wb-line);
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  background: rgba(255, 255, 255, 0.62);
+  color: #8d94a6;
+  cursor: pointer;
+}
+
+.sidebar-collapse-button:hover,
+.context-hide-button:hover {
+  color: var(--wb-blue-deep);
+  background: rgba(91, 123, 255, 0.07);
+}
+
+.sidebar-collapse-button svg,
+.context-hide-button svg,
+.sidebar-restore svg {
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.9;
+}
+
+.sidebar-restore {
+  position: absolute;
+  top: 50%;
+  z-index: 18;
+  width: 24px;
+  height: 48px;
+  padding: 0;
+  transform: translateY(-50%);
+  border: 1px solid var(--wb-line);
+  background: rgba(250, 251, 254, 0.94);
+  color: #7c8396;
+  cursor: pointer;
+}
+
+.sidebar-restore.left {
+  left: 0;
+  border-left: 0;
+  border-radius: 0 8px 8px 0;
+}
+
+.sidebar-restore.right {
+  right: 0;
+  border-right: 0;
+  border-radius: 8px 0 0 8px;
+}
+
+.sidebar-restore:hover {
+  color: var(--wb-blue-deep);
+  background: white;
+}
+
+.workbench.with-taskbar .workbench-layout {
+  height: calc(100vh - 188px);
+}
+
+.workbench-layout.left-sidebar-hidden {
+  grid-template-columns: 0 minmax(0, 1fr) clamp(292px, 18vw, 370px);
+}
+
+.workbench-layout.right-sidebar-hidden {
+  grid-template-columns: clamp(224px, 15vw, 300px) minmax(0, 1fr) 0;
+}
+
+.workbench-layout.left-sidebar-hidden.right-sidebar-hidden {
+  grid-template-columns: 0 minmax(0, 1fr) 0;
+}
+
+.workbench-layout.left-sidebar-hidden .workbench-nav,
+.workbench-layout.right-sidebar-hidden .workbench-context {
+  display: none;
+}
+
+.workbench.notes-mode .workbench-layout {
+  grid-template-columns: clamp(210px, 14vw, 268px) minmax(0, 1fr);
+}
+
+.workbench.notes-mode .workbench-context {
+  display: none;
+}
+
+.workbench.notes-mode .workbench-layout.left-sidebar-hidden {
+  grid-template-columns: 0 minmax(0, 1fr);
+}
+
+.workbench.notes-mode .main-scroll {
+  padding-left: clamp(12px, 1.4vw, 22px);
+  padding-right: clamp(12px, 1.4vw, 22px);
+}
+
+.workbench-taskbar {
+  height: 38px;
+  margin-top: 8px;
+  padding: 0 8px;
+  border: 1px solid rgba(102, 111, 145, 0.13);
+  border-radius: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: rgba(248, 249, 253, 0.9);
+  box-shadow: 0 12px 35px rgba(45, 55, 92, 0.08);
+  backdrop-filter: blur(18px);
+}
+
+.workspace-window-minimize {
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  padding: 0;
+  border: 1px solid var(--wb-line);
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  background: rgba(255, 255, 255, 0.58);
+  color: #7b8396;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+
+.workspace-window-minimize:hover {
+  border-color: rgba(91, 123, 255, 0.24);
+  background: rgba(91, 123, 255, 0.08);
+  color: var(--wb-blue-deep);
+}
+
+.workspace-window-minimize svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+}
+
+.workspace-desktop-view {
+  min-height: 68vh;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 9px;
+  text-align: center;
+}
+
+.workspace-desktop-mark {
+  width: 52px;
+  height: 52px;
+  border-radius: 16px;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(145deg, #eaf0ff, #dce5ff);
+  color: #536cd1;
+  font-size: calc(var(--wb-font-scale) * 17px);
+  font-weight: 820;
+}
+
+.workspace-desktop-view h1 {
+  margin: 2px 0 0;
+  font-size: calc(var(--wb-font-scale) * 22px);
+}
+
+.workspace-desktop-view > p {
+  max-width: 520px;
+  margin: 0;
+  color: var(--wb-muted);
+  font-size: calc(var(--wb-font-scale) * 9px);
+  line-height: 1.65;
+}
+
+.workspace-desktop-launchers {
+  max-width: 760px;
+  margin-top: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+.workspace-desktop-launchers button {
+  min-width: 150px;
+  padding: 10px 12px;
+  border: 1px solid var(--wb-line);
+  border-radius: 10px;
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  gap: 3px 8px;
+  background: rgba(255, 255, 255, 0.68);
+  color: #596176;
+  text-align: left;
+  cursor: pointer;
+}
+
+.workspace-desktop-launchers button > span {
+  grid-row: span 2;
+  color: var(--wb-blue-deep);
+}
+
+.workspace-desktop-launchers svg {
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+}
+
+.workspace-desktop-launchers strong {
+  font-size: calc(var(--wb-font-scale) * 8px);
+}
+
+.workspace-desktop-launchers small {
+  overflow: hidden;
+  color: #969dad;
+  font-size: calc(var(--wb-font-scale) * 7px);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.taskbar-brand {
+  width: 30px;
+  flex-shrink: 0;
+  color: #7a82a0;
+  font-size: calc(var(--wb-font-scale) * 8px);
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-align: center;
+}
+
+.taskbar-window {
+  width: min(330px, 48vw);
+  height: 30px;
+  flex-shrink: 0;
+  border: 1px solid rgba(91, 123, 255, 0.14);
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  background: rgba(255, 255, 255, 0.85);
+  overflow: hidden;
+}
+
+.taskbar-section-window {
+  width: min(310px, 44vw);
+}
+
+.taskbar-section-window .taskbar-window-copy strong {
+  max-width: 54%;
+}
+
+.taskbar-task-progress {
+  width: 42px;
+  height: 3px;
+  flex-shrink: 0;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(91, 123, 255, 0.12);
+}
+
+.taskbar-task-progress i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--wb-blue);
+  transition: width 220ms ease;
+}
+
+.taskbar-task-progress.tone-done i {
+  background: var(--wb-green);
+}
+
+.taskbar-task-progress.tone-waiting_confirmation i {
+  background: #d49a3d;
+}
+
+.taskbar-task-progress.tone-error i {
+  background: #d45a62;
+}
+
+.taskbar-window.active {
+  border-color: rgba(91, 123, 255, 0.28);
+  box-shadow: inset 0 -2px 0 var(--wb-blue);
+}
+
+.taskbar-window.minimized {
+  background: rgba(242, 244, 250, 0.86);
+}
+
+.taskbar-window-main {
+  min-width: 0;
+  height: 100%;
+  flex: 1;
+  padding: 0 7px;
+  border: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.taskbar-window-icon {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  border-radius: 5px;
+  display: grid;
+  place-items: center;
+  background: rgba(91, 123, 255, 0.1);
+  color: var(--wb-blue-deep);
+}
+
+.taskbar-window-icon svg,
+.taskbar-window-close svg {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
+}
+
+.taskbar-window-copy {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+}
+
+.taskbar-window-copy strong,
+.taskbar-window-copy small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.taskbar-window-copy strong {
+  max-width: 45%;
+  color: #555c70;
+  font-size: calc(var(--wb-font-scale) * 8px);
+}
+
+.taskbar-window-copy small {
+  flex: 1;
+  color: #9aa0b0;
+  font-size: calc(var(--wb-font-scale) * 7px);
+}
+
+.taskbar-loading {
+  width: 9px;
+  height: 9px;
+  flex-shrink: 0;
+  border: 2px solid rgba(91, 123, 255, 0.2);
+  border-top-color: var(--wb-blue);
+  border-radius: 50%;
+  animation: taskbar-spin 700ms linear infinite;
+}
+
+.taskbar-window-close {
+  width: 25px;
+  height: 100%;
+  flex-shrink: 0;
+  border: 0;
+  border-left: 1px solid var(--wb-line);
+  display: grid;
+  place-items: center;
+  background: transparent;
+  color: #9aa0b0;
+  cursor: pointer;
+}
+
+.taskbar-window-close:hover {
+  background: rgba(239, 68, 68, 0.07);
+  color: #c64545;
+}
+
+.taskbar-hint {
+  margin-left: auto;
+  color: #a1a7b6;
+  font-size: calc(var(--wb-font-scale) * 7px);
+}
+
+@keyframes taskbar-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (max-width: 1180px) {
+  .workbench-layout.left-sidebar-hidden {
+    grid-template-columns: 0 minmax(0, 1fr);
+  }
+
+  .workbench-layout.right-sidebar-hidden {
+    grid-template-columns: 210px minmax(0, 1fr);
+  }
+
+  .workbench-layout.left-sidebar-hidden.right-sidebar-hidden {
+    grid-template-columns: 0 minmax(0, 1fr);
+  }
+
+  .taskbar-hint {
+    display: none;
+  }
+}
+
+@media (max-width: 760px) {
+  .asset-workspace-tabs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
