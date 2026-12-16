@@ -106,3 +106,5 @@ desktop/.qa-userdata/
 
 #忽略所有批处理
 *.bat
+!/start-backend.bat
+!/start-frontend.bat
