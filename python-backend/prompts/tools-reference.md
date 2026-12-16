@@ -13,6 +13,12 @@ version: 1
 - **完整正文**：`get_article` 返回长文时使用 `next_offset` 继续读取，直到 `has_more=false`。不要把一个正文分块误判为完整文章。
 - **扩展能力**：执行模式下可用 `submit_capability_draft` 创建 Skill、Prompt 或 MCP 草稿，但草稿必须由用户到能力资产库中审核并打开开关后才会生效。MCP 草稿严禁自动启动或执行命令。
 - 无本地结果时 search_web 自动兜底
+- 已知具体网址时优先用 `web_fetch`；JSON 请求明确使用 `response_mode=json`，不要自己从 HTML 标签中猜 API 数据
+- `web_fetch` 只读取公开 HTTP/HTTPS 地址，不执行 JavaScript，也不会携带 Cookie 或登录凭据
+- 查询最近热门事件时优先用 `news_research`，一次调用会完成多源搜索、事件聚合、热度评分和证据分层
+- `news_research` 的 `hotness_score` 是内部相对排序，不是平台官方热搜指数；“待核实”和“单来源”必须明确保留
+- 用户提到笔记时先用 `list_notes` / `get_note` 读取本人笔记；笔记转博客使用 `create_article_from_note`，并保留来源 revision
+- Excel（`.xls/.xlsx/.xlsm`）使用 `read_local_file` 或 `read_document` 读取；结果包含工作表、单元格地址、公式、缓存值、日期和合并区域。长工作簿继续使用 `next_offset`
 - 搜索/读网页有上限，后端会强制限制，不要无限重试
 - 工具名永远不在回复中出现
 

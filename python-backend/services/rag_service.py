@@ -4,6 +4,9 @@
 - 支持博客文章 + 外部文档双源
 """
 import os, re, json
+import threading
+import time
+from collections import OrderedDict
 from typing import Optional
 from sqlalchemy.orm import Session
 
@@ -15,6 +18,12 @@ from config import EMBEDDING_PROVIDER, EMBEDDING_API_KEY, EMBEDDING_BASE_URL, EM
 
 _client = None
 _embed_fn = None
+_embedding_lock = threading.RLock()
+_client_lock = threading.RLock()
+_query_cache: OrderedDict[str, tuple[float, list[float]]] = OrderedDict()
+_query_cache_lock = threading.RLock()
+QUERY_CACHE_TTL_SECONDS = 5 * 60
+QUERY_CACHE_MAX_ENTRIES = 128
 
 
 def _get_embedding_fn():
@@ -22,25 +31,27 @@ def _get_embedding_fn():
     global _embed_fn
     if _embed_fn is not None:
         return _embed_fn
-
-    if EMBEDDING_PROVIDER == "local":
-        # 本地 BGE 中文模型（优先用国内镜像）
-        import os as _os
-        if not _os.environ.get("HF_ENDPOINT"):
-            _os.environ["HF_ENDPOINT"] = "https://hf-mirror.com"
-        from sentence_transformers import SentenceTransformer
-        model = SentenceTransformer(EMBEDDING_MODEL or "BAAI/bge-small-zh-v1.5")
-        _embed_fn = lambda texts: model.encode(list(texts), normalize_embeddings=True).tolist()
-        print(f"[RAG] 本地嵌入模型已加载: {EMBEDDING_MODEL or 'BAAI/bge-small-zh-v1.5'}")
-    else:
-        # OpenAI 兼容 API（openai / 硅基流动 / 本地 Ollama 等）
-        from openai import OpenAI
-        client = OpenAI(api_key=EMBEDDING_API_KEY, base_url=EMBEDDING_BASE_URL)
-        def _embed_openai(texts):
-            resp = client.embeddings.create(model=EMBEDDING_MODEL or "text-embedding-3-small", input=list(texts))
-            return [d.embedding for d in resp.data]
-        _embed_fn = _embed_openai
-        print(f"[RAG] 云嵌入 API 已配置: {EMBEDDING_BASE_URL} / {EMBEDDING_MODEL}")
+    with _embedding_lock:
+        if _embed_fn is not None:
+            return _embed_fn
+        if EMBEDDING_PROVIDER == "local":
+            # 本地 BGE 中文模型（优先用国内镜像）
+            import os as _os
+            if not _os.environ.get("HF_ENDPOINT"):
+                _os.environ["HF_ENDPOINT"] = "https://hf-mirror.com"
+            from sentence_transformers import SentenceTransformer
+            model = SentenceTransformer(EMBEDDING_MODEL or "BAAI/bge-small-zh-v1.5")
+            _embed_fn = lambda texts: model.encode(list(texts), normalize_embeddings=True).tolist()
+            print(f"[RAG] 本地嵌入模型已加载: {EMBEDDING_MODEL or 'BAAI/bge-small-zh-v1.5'}")
+        else:
+            # OpenAI 兼容 API（openai / 硅基流动 / 本地 Ollama 等）
+            from openai import OpenAI
+            client = OpenAI(api_key=EMBEDDING_API_KEY, base_url=EMBEDDING_BASE_URL)
+            def _embed_openai(texts):
+                resp = client.embeddings.create(model=EMBEDDING_MODEL or "text-embedding-3-small", input=list(texts))
+                return [d.embedding for d in resp.data]
+            _embed_fn = _embed_openai
+            print(f"[RAG] 云嵌入 API 已配置: {EMBEDDING_BASE_URL} / {EMBEDDING_MODEL}")
 
     return _embed_fn
 
@@ -50,10 +61,32 @@ def _get_client():
     global _client
     if _client is not None:
         return _client
-    import chromadb
-    os.makedirs(CHROMA_DIR, exist_ok=True)
-    _client = chromadb.PersistentClient(path=CHROMA_DIR)
+    with _client_lock:
+        if _client is not None:
+            return _client
+        import chromadb
+        os.makedirs(CHROMA_DIR, exist_ok=True)
+        _client = chromadb.PersistentClient(path=CHROMA_DIR)
     return _client
+
+
+def _query_vector(query: str) -> list[float]:
+    normalized = re.sub(r"\s+", " ", str(query or "")).strip()
+    now = time.monotonic()
+    with _query_cache_lock:
+        cached = _query_cache.get(normalized)
+        if cached and now - cached[0] <= QUERY_CACHE_TTL_SECONDS:
+            _query_cache.move_to_end(normalized)
+            return cached[1]
+        if cached:
+            _query_cache.pop(normalized, None)
+    vector = _get_embedding_fn()([normalized])[0]
+    with _query_cache_lock:
+        _query_cache[normalized] = (time.monotonic(), vector)
+        _query_cache.move_to_end(normalized)
+        while len(_query_cache) > QUERY_CACHE_MAX_ENTRIES:
+            _query_cache.popitem(last=False)
+    return vector
 
 
 # ── 文本切片 ──
@@ -198,6 +231,9 @@ def index_document(filepath: str, filename: str) -> int:
             import io
             with open(filepath, "rb") as f:
                 text = "\n".join(p.text for p in Document(io.BytesIO(f.read())).paragraphs if p.text.strip())
+        elif ext in (".xlsx", ".xlsm", ".xltx", ".xltm", ".xls"):
+            from services.spreadsheet_service import spreadsheet_bytes_to_markdown
+            text = spreadsheet_bytes_to_markdown(filepath, filename)
         elif ext in (".txt", ".md", ".csv"):
             with open(filepath, "r", encoding="utf-8", errors="ignore") as f:
                 text = f.read()
@@ -249,21 +285,17 @@ def delete_document(filename: str):
 
 
 # ── 搜索 ──
-def search_articles(query: str, limit: int = 5) -> list[dict]:
-    """语义搜索博客文章，返回 [{article_id, title, chunk_text, score, url, category, ...}]"""
-    if not query or not query.strip():
-        return []
-    try:
-        embed = _get_embedding_fn()
-        qv = embed([query.strip()])[0]
-        coll = _ensure_collection(ARTICLES_COLLECTION)
-        results = coll.query(query_embeddings=[qv], n_results=min(limit, 20))
-    except Exception:
-        return []
+def _query_collection(collection_name: str, query_vector: list[float], limit: int):
+    coll = _ensure_collection(collection_name)
+    return coll.query(
+        query_embeddings=[query_vector],
+        n_results=min(max(int(limit), 1), 20),
+    )
 
+
+def _article_results(results: dict, limit: int) -> list[dict]:
     if not results or not results.get("ids") or not results["ids"][0]:
         return []
-
     out = []
     seen = set()
     for i, mid in enumerate(results["ids"][0]):
@@ -288,21 +320,9 @@ def search_articles(query: str, limit: int = 5) -> list[dict]:
     return out
 
 
-def search_documents(query: str, limit: int = 5) -> list[dict]:
-    """语义搜索外部导入文档"""
-    if not query or not query.strip():
-        return []
-    try:
-        embed = _get_embedding_fn()
-        qv = embed([query.strip()])[0]
-        coll = _ensure_collection(DOCS_COLLECTION)
-        results = coll.query(query_embeddings=[qv], n_results=min(limit, 20))
-    except Exception:
-        return []
-
+def _document_results(results: dict, limit: int) -> list[dict]:
     if not results or not results.get("ids") or not results["ids"][0]:
         return []
-
     out = []
     for i, mid in enumerate(results["ids"][0]):
         meta = results["metadatas"][0][i] if results.get("metadatas") else {}
@@ -312,14 +332,47 @@ def search_documents(query: str, limit: int = 5) -> list[dict]:
             "chunk_text": doc[:300] if doc else "",
             "score": round(1 - results["distances"][0][i], 4) if results.get("distances") else 0,
         })
+        if len(out) >= limit:
+            break
     return out
+
+
+def search_articles(query: str, limit: int = 5) -> list[dict]:
+    """语义搜索博客文章，返回 [{article_id, title, chunk_text, score, url, category, ...}]"""
+    if not query or not query.strip():
+        return []
+    try:
+        qv = _query_vector(query)
+        results = _query_collection(ARTICLES_COLLECTION, qv, limit)
+        return _article_results(results, limit)
+    except Exception:
+        return []
+
+
+def search_documents(query: str, limit: int = 5) -> list[dict]:
+    """语义搜索外部导入文档"""
+    if not query or not query.strip():
+        return []
+    try:
+        qv = _query_vector(query)
+        results = _query_collection(DOCS_COLLECTION, qv, limit)
+        return _document_results(results, limit)
+    except Exception:
+        return []
 
 
 def search_all(query: str, limit: int = 5) -> list[dict]:
     """搜索全部知识库（文章 + 外部文档）"""
-    articles = search_articles(query, limit)
-    docs = search_documents(query, limit)
-    return articles + docs
+    if not query or not query.strip():
+        return []
+    try:
+        qv = _query_vector(query)
+        return (
+            _article_results(_query_collection(ARTICLES_COLLECTION, qv, limit), limit)
+            + _document_results(_query_collection(DOCS_COLLECTION, qv, limit), limit)
+        )
+    except Exception:
+        return []
 
 
 # ── 管理 ──

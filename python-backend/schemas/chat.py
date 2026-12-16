@@ -19,3 +19,4 @@ class ChatTaskStatusRequest(BaseModel):
 class ChatConfirmationRequest(BaseModel):
     confirmationId: str
     decision: str
+    scope: Optional[str] = None

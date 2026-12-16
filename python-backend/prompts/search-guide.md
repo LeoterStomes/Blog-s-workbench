@@ -1,7 +1,7 @@
 ---
 description: 搜索策略和停止条件——如何高效搜索（百度AI搜索优先，中文最优）
 triggers: ["搜索", "搜一下", "查", "找", "有没有", "什么是", "怎么", "最新", "热点", "趋势", "本周", "最近"]
-tools: [search_web, search_articles, read_url]
+tools: [search_web, search_articles, web_fetch, news_research, read_url]
 links:
   - researcher.skill
   - multi-search.skill
@@ -40,3 +40,15 @@ version: 1
 
 → 搜索工作流见 researcher.skill、multi-search.skill
 → RAG 搜索见 rag-kb.skill
+
+### 网址读取
+- 已知具体网页或公开 API 地址时，优先使用 `web_fetch`
+- JSON API 使用 `response_mode="json"`；需要页面正文和链接时用 `auto` 或 `html`
+- `web_fetch` 不执行 JavaScript，也不发送登录 Cookie；动态网页请使用工作台内置浏览器读取当前页
+- `read_url` 仅作为旧版纯文本读取入口保留
+
+### 热门新闻研究
+- 用户问“今日热点、热门时政、最近新闻、当前舆情”时，优先使用 `news_research`
+- 它会多查询搜索、聚合同一事件、计算可解释热度分并标注证据等级
+- 热度分用于相对排序，不等同于任何平台热搜榜；回答中不要把分数说成官方热度
+- 优先引用 `official_confirmed` 和 `corroborated` 事件；`single_source` 必须提示存疑；`needs_browser` 不要猜正文

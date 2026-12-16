@@ -1,0 +1,32 @@
+# Note to Article
+## description
+读取工作台私有笔记，整理为独立博客草稿，同时保留来源笔记版本
+
+## trigger
+笔记转文章、从笔记生成、整理成文章、根据笔记写、发布笔记、我的笔记
+
+## tools
+- `list_notes`
+- `get_note`
+- `patch_note`
+- `create_article_from_note`
+- `search_articles`
+
+## workflow
+1. 用 `list_notes` 找到目标笔记；用户已经给出 note_id 时直接读取
+2. 用 `get_note` 分页读取完整 Markdown，持续使用 `next_offset` 直到 `has_more=false`，并记录 revision 与结构中的 section/block ID
+3. 用户要求修改笔记时，使用 `patch_note` 追加或替换具体块，并携带当前 revision；多块 Markdown 使用 `append_markdown` / `replace_block_markdown`
+4. 区分可公开事实、个人备注、待核实内容和隐私信息
+5. 先输出文章标题、摘要、结构以及建议删除的内容
+6. 用户确认后，将笔记重组为完整、适合博客发布的 HTML
+7. 管理员调用 `create_article_from_note` 创建独立草稿，并携带 expected_note_revision
+8. 创建完成后报告草稿 ID，但不要声称已经发布
+
+## rules
+- 永远不要修改来源笔记
+- 不要把整篇 Word 或 Markdown 内容塞进一个 paragraph；必须保留标题、列表、代码和表格结构
+- 写入后重新读取并核验内容完整性
+- 不要泄露其他用户的笔记
+- 不要把待办、私人吐槽、密钥、路径或未核实内容带进公开文章
+- 文章是生成时的版本快照；后续笔记修改不会自动同步到文章
+- 发布前必须由用户继续审阅

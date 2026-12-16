@@ -7,7 +7,7 @@ import uuid
 from datetime import datetime, timezone
 
 import httpx
-from fastapi import APIRouter, Depends, Request, Query
+from fastapi import APIRouter, Depends, HTTPException, Request, Query
 from fastapi.responses import StreamingResponse, Response
 from sqlalchemy.orm import Session
 
@@ -15,7 +15,12 @@ from database import get_db, SessionLocal
 from models import ConsultationSession, ConsultationMessage, ConsultationTaskEvent
 from schemas import ChatSessionStartRequest, ChatTaskStatusRequest, ChatConfirmationRequest
 from auth import get_current_user_id, verify_token
-from config import AI_API_KEY, AI_BASE_URL, AI_MODEL
+from services.runtime_api_config import (
+    current_api_runtime_config,
+    reset_api_runtime_config,
+    set_api_runtime_config,
+)
+from services.user_api_key_service import resolve_api_runtime_config
 from services.agent_service import (
     TOOLS_SCHEMA,
     agent_mode_instruction,
@@ -32,6 +37,16 @@ from services.asset_service import (
 )
 from services.workflow_service import tool_result_workflow_meta
 from services.task_event_service import append_task_event, serialize_task_event
+from services.local_file_service import normalize_authorized_roots
+from services.local_file_grant_service import (
+    clear_session_local_roots,
+    get_session_local_roots,
+    grant_local_access_requests,
+    list_persistent_local_grants,
+    set_session_local_roots,
+)
+from services.mcp_access_service import filter_mcp_tools_for_user, is_mcp_tool_allowed
+from services.capability_override_service import prompt_overrides_for_user
 
 # ── 加载 MCP Server ──
 _mcp_servers = load_mcp_servers()
@@ -52,6 +67,25 @@ ALL_TOOLS = list(TOOLS_SCHEMA) + _MCP_TOOLS
 
 router = APIRouter(prefix="/api/psychological-chat", tags=["AI聊天"])
 
+DEFAULT_TOOL_TIMEOUT_SECONDS = 15.0
+TOOL_TIMEOUTS = {
+    "search_web": 30.0,
+    "read_url": 30.0,
+    "web_fetch": 30.0,
+    "read_document": 30.0,
+    "extract_images": 30.0,
+    "list_local_files": 30.0,
+    "read_local_file": 30.0,
+    "generate_presentation": 120.0,
+    "news_research": 120.0,
+    "generate_weekly_video": 300.0,
+}
+
+
+def tool_timeout_seconds(name: str) -> float:
+    """Keep slow research and generation tools from using the default short budget."""
+    return TOOL_TIMEOUTS.get(str(name or ""), DEFAULT_TOOL_TIMEOUT_SECONDS)
+
 # ── Prompt/Skill 组装（services/prompt_builder.py，skill 按需注入）──
 from services.prompt_builder import build_system_prompt as _build_prompt
 
@@ -70,7 +104,7 @@ MARKDOWN_RESPONSE_RULES = """
 """
 
 
-async def _compress_and_store(session_id: int, user_id: int):
+async def _compress_and_store(session_id: int, user_id: int, runtime_config=None):
     """异步保存会话到 Mem0 记忆（自动提取事实/去重/合并）"""
     try:
         db = SessionLocal()
@@ -86,7 +120,7 @@ async def _compress_and_store(session_id: int, user_id: int):
             lines.append(f"{role}: {m.content[:300]}")
         text = "\n".join(lines)
         from services.memory_service import add_memory
-        add_memory(text, user_id)
+        add_memory(text, user_id, runtime_config)
     except Exception:
         pass
     finally:
@@ -105,28 +139,102 @@ WRITE_TOOLS = {
     "set_status",
     "delete_article",
     "submit_capability_draft",
+    "create_article_from_note",
 }  # 仅 admin(user_type=2) 可用的工具
-CONFIRMATION_TOOLS = WRITE_TOOLS | {
+USER_WRITE_TOOLS = {
+    "patch_note",
+}  # 当前用户可写自己的数据，但仍需确认
+CONFIRMATION_TOOLS = WRITE_TOOLS | USER_WRITE_TOOLS | {
     "make_mindmap",
     "generate_presentation",
     "generate_weekly_video",
+    "request_local_file_access",
 }
 CONFIRMATION_TIMEOUT_SECONDS = 600
+LOCAL_FILE_REQUEST_TOOL = "request_local_file_access"
+LOCAL_FILE_TOOLS = {"list_local_files", "read_local_file"}
 _pending_confirmations: dict[str, dict] = {}
+_session_auto_confirm_tools: dict[int, set[str]] = {}
+_session_auto_confirm_seen: dict[int, float] = {}
+SESSION_AUTO_CONFIRM_TTL_SECONDS = 24 * 60 * 60
+MAX_SESSION_AUTO_CONFIRM_ENTRIES = 500
 
-def _filter_tools_for_user(db: Session, user_id: int, agent_mode: str = "execute") -> list[dict]:
+
+def remember_session_auto_confirmations(session_id: int, tool_names: set[str]) -> None:
+    _cleanup_session_auto_confirmations()
+    allowed = {name for name in tool_names if name in USER_WRITE_TOOLS}
+    if allowed:
+        _session_auto_confirm_tools.setdefault(session_id, set()).update(allowed)
+        _session_auto_confirm_seen[session_id] = time.monotonic()
+
+
+def requires_confirmation(session_id: int, tool_name: str) -> bool:
+    _cleanup_session_auto_confirmations()
+    if session_id in _session_auto_confirm_seen:
+        _session_auto_confirm_seen[session_id] = time.monotonic()
+    return (
+        tool_name in CONFIRMATION_TOOLS
+        and tool_name not in _session_auto_confirm_tools.get(session_id, set())
+    )
+
+
+def trusted_local_file_roots(db: Session, user_id: int, session_id: int) -> list[str]:
+    persistent_roots = list_persistent_local_grants(db, user_id)
+    task_roots = get_session_local_roots(session_id)
+    return normalize_authorized_roots([*persistent_roots, *task_roots])
+
+
+def _cleanup_session_auto_confirmations() -> None:
+    now = time.monotonic()
+    expired = [
+        session_id
+        for session_id, seen_at in _session_auto_confirm_seen.items()
+        if now - seen_at > SESSION_AUTO_CONFIRM_TTL_SECONDS
+    ]
+    for session_id in expired:
+        _session_auto_confirm_tools.pop(session_id, None)
+        _session_auto_confirm_seen.pop(session_id, None)
+    if len(_session_auto_confirm_seen) <= MAX_SESSION_AUTO_CONFIRM_ENTRIES:
+        return
+    oldest = sorted(
+        _session_auto_confirm_seen,
+        key=_session_auto_confirm_seen.get,
+    )[:len(_session_auto_confirm_seen) - MAX_SESSION_AUTO_CONFIRM_ENTRIES]
+    for session_id in oldest:
+        _session_auto_confirm_tools.pop(session_id, None)
+        _session_auto_confirm_seen.pop(session_id, None)
+
+def _filter_tools_for_user(
+    db: Session,
+    user_id: int,
+    agent_mode: str = "execute",
+    allow_local_files: bool = False,
+) -> list[dict]:
     """根据用户角色与 Harness 模式过滤工具；未知模式按只读处理。"""
     from models import User
     user = db.query(User).filter(User.id == user_id).first()
     is_admin = user and user.user_type == 2
     mode = normalize_agent_mode(agent_mode)
-    if is_admin:
-        tools = filter_tools_by_mode(TOOLS_SCHEMA, mode)
-        if mode == "execute":
-            tools = tools + get_mcp_tools()
-        return tools
-    reader_tools = [t for t in TOOLS_SCHEMA if t["function"]["name"] not in WRITE_TOOLS]
-    return filter_tools_by_mode(reader_tools, mode)
+    allow_local_files = bool(allow_local_files and is_admin)
+    base_tools = []
+    for tool in TOOLS_SCHEMA:
+        name = tool["function"]["name"]
+        if not is_admin and (
+            name in LOCAL_FILE_TOOLS or name == LOCAL_FILE_REQUEST_TOOL
+        ):
+            continue
+        if not allow_local_files and name in LOCAL_FILE_TOOLS:
+            continue
+        base_tools.append(tool)
+    allowed_base_tools = (
+        base_tools
+        if is_admin
+        else [t for t in base_tools if t["function"]["name"] not in WRITE_TOOLS]
+    )
+    tools = filter_tools_by_mode(allowed_base_tools, mode)
+    if mode == "execute":
+        tools = tools + filter_mcp_tools_for_user(db, user_id, get_mcp_tools())
+    return tools
 
 def _now():
     """返回当前本地时间（naive，MySQL 兼容）"""
@@ -320,6 +428,10 @@ async def update_task_status(
             if entry.get("session_id") == sid_int and entry.get("user_id") == user_id:
                 entry["decision"] = "reject"
                 entry["event"].set()
+    if req.status == "cancelled":
+        clear_session_local_roots(sid_int)
+        _session_auto_confirm_tools.pop(sid_int, None)
+        _session_auto_confirm_seen.pop(sid_int, None)
     append_task_event(sid_int, "status", {"state": req.status}, status=req.status)
     return {"code": "200", "msg": "ok", "data": {"status": req.status}}
 
@@ -348,6 +460,7 @@ async def resolve_confirmation(
     if not entry or entry.get("session_id") != sid_int or entry.get("user_id") != user_id:
         return {"code": "409", "msg": "该确认已失效，请恢复任务后重试", "data": None}
     entry["decision"] = req.decision
+    entry["scope"] = req.scope if req.scope in {"task", "always"} else "task"
     entry["event"].set()
     append_task_event(
         sid_int,
@@ -355,6 +468,7 @@ async def resolve_confirmation(
         {
             "confirmationId": req.confirmationId,
             "decision": req.decision,
+            "scope": entry["scope"],
         },
         status=req.decision,
     )
@@ -390,6 +504,9 @@ def delete_session(
     # 删除会话
     db.delete(session)
     _session_matches.pop(sid_int, None)  # 清理 prompt/skill 匹配缓存
+    clear_session_local_roots(sid_int)
+    _session_auto_confirm_tools.pop(sid_int, None)
+    _session_auto_confirm_seen.pop(sid_int, None)
     db.commit()
 
     return {"code": "200", "msg": "已删除", "data": None}
@@ -401,6 +518,23 @@ async def stream_chat(
     user_id: int = Depends(get_current_user_id),
     db: Session = Depends(get_db),
 ):
+    try:
+        runtime_config = resolve_api_runtime_config(db, user_id)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    if not runtime_config.api_key:
+        async def missing_key_events():
+            message = "请先在“密钥管理”中配置模型服务 API Key"
+            yield f"event: error\ndata: {json.dumps({'message': message}, ensure_ascii=False)}\n\n"
+            yield "event: done\ndata: {}\n\n"
+
+        return StreamingResponse(
+            missing_key_events(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
     raw_body = await request.body()
     try:
         body = json.loads(raw_body)
@@ -414,6 +548,9 @@ async def stream_chat(
     user_message = body.get("userMessage", "")
     agent_mode = normalize_agent_mode(body.get("agentMode"))
     is_resume = bool(body.get("resume"))
+    # Local paths are never accepted directly from the request body. They must
+    # come from a persisted grant or a server-side confirmation.
+    file_roots: list[str] = []
 
     if not session_id or not user_message:
         return {"code": "400", "msg": "参数缺失", "data": None}
@@ -459,6 +596,10 @@ async def stream_chat(
 
     from models import User
     current_user = db.query(User).filter(User.id == user_id).first()
+    if not current_user or current_user.user_type != 2:
+        file_roots = []
+    else:
+        file_roots = trusted_local_file_roots(db, user_id, sid_int)
     user_ctx = ""
     if current_user:
         if current_user.user_type == 2:
@@ -477,12 +618,28 @@ async def stream_chat(
             )
 
     now_str = _now().strftime("%Y年%m月%d日 %H:%M (星期%w)").replace('星期0','周日').replace('星期1','周一').replace('星期2','周二').replace('星期3','周三').replace('星期4','周四').replace('星期5','周五').replace('星期6','周六')
+    local_file_ctx = (
+        "\n## 本地文件权限\n"
+        "本地文件权限由用户按任务授予。用户提到本机绝对路径、下载目录或本地文档而目标尚未出现在已授权目录中时，"
+        f"必须先调用 `{LOCAL_FILE_REQUEST_TOOL}` 主动申请该文件或其父目录的只读访问；"
+        "不得声称已经访问，也不得要求用户重新上传已有文件。"
+        "用户批准后，下一轮再调用 list_local_files/read_local_file。"
+    )
+    if file_roots:
+        local_file_ctx = (
+            "\n## 用户已授权的本地目录\n"
+            + "\n".join(f"- {root}" for root in file_roots)
+            + "\n只能使用 `list_local_files` 和 `read_local_file` 访问这些目录内的文件。"
+            "这是只读权限；不得声称可以移动、编辑或删除本机文件。"
+            "当用户要求查看本地电脑文件时，直接调用工具，不要要求用户再次上传。"
+            f"若用户给出的路径在这些目录之外，调用 `{LOCAL_FILE_REQUEST_TOOL}` 主动申请，不要自行扩大权限。"
+        )
 
     # 检索跨会话记忆
     memory_ctx = ""
     try:
         from services.memory_service import search_memories
-        memories = search_memories(user_id, user_message, limit=3)
+        memories = search_memories(user_id, user_message, limit=3, runtime_config=runtime_config)
         if memories:
             memory_ctx = "\n## 历史记忆（来自你与用户之前的对话，可供参考）\n"
             memory_ctx += "以下是用户之前聊过的话题摘要，如果当前问题与之相关可以引用：\n"
@@ -503,6 +660,7 @@ async def stream_chat(
         match_text,
         _session_matches.get(sid_int),
         disabled_capabilities,
+        prompt_overrides=prompt_overrides_for_user(db, user_id),
     )
     if matches["prompts"] or matches["skills"]:
         _session_matches[sid_int] = matches
@@ -525,6 +683,7 @@ async def stream_chat(
                 + MARKDOWN_RESPONSE_RULES
                 + user_ctx
                 + memory_ctx
+                + local_file_ctx
             ),
         },
     ]
@@ -582,7 +741,12 @@ async def stream_chat(
                 resume_lines.append(f"- 用户确认：{payload.get('decision', '')}")
         messages.append({"role": "system", "content": "\n".join(resume_lines)})
 
-    available_tools = _filter_tools_for_user(db, user_id, agent_mode)
+    available_tools = _filter_tools_for_user(
+        db,
+        user_id,
+        agent_mode,
+        allow_local_files=bool(file_roots),
+    )
     available_tools = filter_enabled_mcp_tools(available_tools, disabled_capabilities)
     allowed_tool_names = {
         tool["function"]["name"]
@@ -590,7 +754,8 @@ async def stream_chat(
         if tool.get("function", {}).get("name")
     }
 
-    async def event_generator():
+    async def event_generator_impl():
+        nonlocal file_roots
         full_content = ""
         current_messages = messages
         plan_fragments: list[str] = []
@@ -601,7 +766,7 @@ async def stream_chat(
         tool_counts: dict[str, int] = {}  # 每类工具调用次数
         failed_urls: dict[str, str] = {}  # 本轮已读取失败的 URL → 错误摘要（跨工具防重试）
         call_started_at: dict[str, str] = {}
-        URL_FETCH_TOOLS = {"read_url", "read_document", "summarize_url", "extract_images"}
+        URL_FETCH_TOOLS = {"read_url", "web_fetch", "read_document", "summarize_url", "extract_images"}
 
         def _norm_url(u: str) -> str:
             return (u or "").rstrip("/").split("?")[0].split("#")[0][:200]
@@ -653,7 +818,7 @@ async def stream_chat(
 
                 async with httpx.AsyncClient(timeout=httpx.Timeout(60.0, read=45.0)) as client:
                     request_json = {
-                        "model": AI_MODEL,
+                        "model": runtime_config.model,
                         "messages": current_messages,
                         "stream": True,
                     }
@@ -664,9 +829,9 @@ async def stream_chat(
 
                     async with client.stream(
                         "POST",
-                        f"{AI_BASE_URL}/v1/chat/completions",
+                        runtime_config.chat_completions_url,
                         headers={
-                            "Authorization": f"Bearer {AI_API_KEY}",
+                            "Authorization": f"Bearer {runtime_config.api_key}",
                             "Content-Type": "application/json",
                         },
                         json=request_json,
@@ -870,14 +1035,23 @@ async def stream_chat(
 
                     confirmation_tasks = [
                         item for item in tasks_to_run
-                        if item["tc"]["name"] in CONFIRMATION_TOOLS
+                        if requires_confirmation(sid_int, item["tc"]["name"])
                     ]
                     if confirmation_tasks:
+                        local_permission_actions = [
+                            item for item in confirmation_tasks
+                            if item["tc"]["name"] == LOCAL_FILE_REQUEST_TOOL
+                        ]
                         confirmation_id = uuid.uuid4().hex
                         confirmation_payload = {
                             "confirmationId": confirmation_id,
                             "batchId": batch_id,
                             "round": tool_rounds,
+                            "permissionType": (
+                                "local_file_access"
+                                if local_permission_actions
+                                else "write"
+                            ),
                             "actions": [
                                 {
                                     "callId": item["call_id"],
@@ -891,6 +1065,7 @@ async def stream_chat(
                         pending_entry = {
                             "event": confirmation_event,
                             "decision": None,
+                            "scope": None,
                             "session_id": sid_int,
                             "user_id": user_id,
                         }
@@ -940,6 +1115,51 @@ async def stream_chat(
                             status="running",
                         )
 
+                        if decision == "approve" and local_permission_actions:
+                            granted_roots = grant_local_access_requests(
+                                db,
+                                user_id,
+                                [
+                                    str((item.get("args") or {}).get("path") or "")
+                                    for item in local_permission_actions
+                                ],
+                                pending_entry.get("scope") or "task",
+                            )
+                            if granted_roots:
+                                file_roots = normalize_authorized_roots([
+                                    *file_roots,
+                                    *granted_roots,
+                                ])
+                                set_session_local_roots(sid_int, list(file_roots))
+                                local_tools = [
+                                    tool for tool in _filter_tools_for_user(
+                                        db,
+                                        user_id,
+                                        agent_mode,
+                                        allow_local_files=True,
+                                    )
+                                    if tool["function"]["name"] in LOCAL_FILE_TOOLS
+                                ]
+                                existing_names = {
+                                    tool["function"]["name"]
+                                    for tool in available_tools
+                                }
+                                for tool in local_tools:
+                                    name = tool["function"]["name"]
+                                    if name not in existing_names:
+                                        available_tools.append(tool)
+                                        allowed_tool_names.add(name)
+
+                        if decision == "approve" and pending_entry.get("scope") == "always":
+                            remember_session_auto_confirmations(
+                                sid_int,
+                                {
+                                    item["tc"]["name"]
+                                    for item in confirmation_tasks
+                                    if item["tc"]["name"] in USER_WRITE_TOOLS
+                                },
+                            )
+
                         if decision != "approve":
                             reason = (
                                 "用户拒绝执行"
@@ -981,17 +1201,36 @@ async def stream_chat(
                                 continue
 
                     # 并行执行所有工具
+                    progress_queue: asyncio.Queue[str] = asyncio.Queue()
+
+                    async def report_progress(message: str):
+                        await progress_queue.put(str(message or "").strip())
+
                     async def _run_one(tc, args_parsed, dedup_key, call_id):
                         task_started = time.perf_counter()
                         norm_url = _norm_url(args_parsed["url"]) if isinstance(args_parsed.get("url"), str) else None
                         if tc["name"].startswith("mcp_"):
-                            result = await call_mcp_tool(tc["name"], args_parsed) or json.dumps({"error": "MCP 工具未找到"}, ensure_ascii=False)
+                            permission_db = SessionLocal()
+                            try:
+                                allowed = is_mcp_tool_allowed(permission_db, user_id, tc["name"])
+                            finally:
+                                permission_db.close()
+                            if not allowed:
+                                result = json.dumps({"error": "当前账号没有该 MCP 服务的权限"}, ensure_ascii=False)
+                            else:
+                                result = await call_mcp_tool(tc["name"], args_parsed) or json.dumps({"error": "MCP 工具未找到"}, ensure_ascii=False)
                         else:
-                            long_tools_set = {"generate_presentation", "generate_weekly_video", "search_web", "read_url", "read_document", "extract_images"}
-                            t_timeout = 300.0 if tc["name"] == "generate_weekly_video" else (120.0 if tc["name"] == "generate_presentation" else (30.0 if tc["name"] in long_tools_set else 15.0))
+                            t_timeout = tool_timeout_seconds(tc["name"])
                             # 每个工具调用使用独立 DB Session，避免并发共享请求级 Session
                             tool_db = SessionLocal()
-                            task = asyncio.create_task(execute_tool(tc["name"], args_parsed, tool_db, user_id))
+                            task = asyncio.create_task(execute_tool(
+                                tc["name"],
+                                args_parsed,
+                                tool_db,
+                                user_id,
+                                file_roots=file_roots,
+                                progress_callback=report_progress,
+                            ))
                             try:
                                 result = await asyncio.wait_for(task, timeout=t_timeout)
                             except asyncio.TimeoutError:
@@ -1016,21 +1255,41 @@ async def stream_chat(
                         asyncio.create_task(_run_one(d["tc"], d["args"], d["dedup_key"], d["call_id"]))
                         for d in tasks_to_run
                     ]
-                    try:
-                        batch_results = await asyncio.wait_for(asyncio.gather(*round_tasks), timeout=BATCH_TIMEOUT)
-                    except asyncio.TimeoutError:
-                        # 超时：取消未完成的任务，用已完成的结果继续
-                        for t in round_tasks:
+                    batch_deadline = time.monotonic() + BATCH_TIMEOUT
+                    pending_tasks = set(round_tasks)
+                    batch_timed_out = False
+                    while pending_tasks:
+                        remaining = batch_deadline - time.monotonic()
+                        if remaining <= 0:
+                            batch_timed_out = True
+                            break
+                        done, pending_tasks = await asyncio.wait(
+                            pending_tasks,
+                            timeout=min(0.5, remaining),
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
+                        while not progress_queue.empty():
+                            progress_message = progress_queue.get_nowait()
+                            if progress_message:
+                                yield thinking_sse(progress_message)
+                                flush_plan_event()
+                    while not progress_queue.empty():
+                        progress_message = progress_queue.get_nowait()
+                        if progress_message:
+                            yield thinking_sse(progress_message)
+                            flush_plan_event()
+                    if batch_timed_out:
+                        for t in pending_tasks:
                             if not t.done():
                                 t.cancel()
-                        batch_results = []
-                        for t in round_tasks:
-                            try:
-                                if t.done():
-                                    batch_results.append(t.result())
-                            except Exception:
-                                pass
                         yield thinking_sse("部分搜索超时，用已有结果整理回答")
+                    batch_results = []
+                    for task in round_tasks:
+                        try:
+                            if task.done() and not task.cancelled():
+                                batch_results.append(task.result())
+                        except Exception:
+                            pass
 
                     # 标记已完成工具的 ID
                     done_ids = set()
@@ -1173,9 +1432,9 @@ async def stream_chat(
                 try:
                     async with httpx.AsyncClient(timeout=httpx.Timeout(45.0, read=40.0)) as client:
                         async with client.stream(
-                            "POST", f"{AI_BASE_URL}/v1/chat/completions",
-                            headers={"Authorization": f"Bearer {AI_API_KEY}", "Content-Type": "application/json"},
-                            json={"model": AI_MODEL, "messages": current_messages, "stream": True, "tool_choice": "none"},
+                            "POST", runtime_config.chat_completions_url,
+                            headers={"Authorization": f"Bearer {runtime_config.api_key}", "Content-Type": "application/json"},
+                            json={"model": runtime_config.model, "messages": current_messages, "stream": True, "tool_choice": "none"},
                         ) as response:
                             if response.status_code != 200:
                                 raise httpx.HTTPError(f"force summary request failed: HTTP {response.status_code}")
@@ -1238,7 +1497,7 @@ async def stream_chat(
                         session_id=sid_int,
                         sender_type=2,
                         content=full_content,
-                        ai_model=AI_MODEL,
+                        ai_model=runtime_config.model,
                         created_at=_now(),
                     )
                     save_db.add(ai_msg)
@@ -1248,7 +1507,7 @@ async def stream_chat(
 
                 # 异步压缩会话记忆（fire-and-forget，不阻塞响应）
                 try:
-                    asyncio.create_task(_compress_and_store(sid_int, user_id))
+                    asyncio.create_task(_compress_and_store(sid_int, user_id, runtime_config))
                 except Exception:
                     pass
 
@@ -1291,6 +1550,14 @@ async def stream_chat(
             )
             yield f"event: error\ndata: {json.dumps({'message': '服务暂时不可用，请稍后重试'})}\n\n"
 
+    async def event_generator():
+        context_token = set_api_runtime_config(runtime_config)
+        try:
+            async for chunk in event_generator_impl():
+                yield chunk
+        finally:
+            reset_api_runtime_config(context_token)
+
     return StreamingResponse(
         event_generator(),
         media_type="text/event-stream",
@@ -1308,6 +1575,7 @@ async def stream_chat(
 async def translate_thinking_display(
     request: Request,
     user_id: int = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
 ):
     """将模型偶尔生成的英文内部推理转换为简体中文，仅用于界面展示。"""
     try:
@@ -1327,6 +1595,10 @@ async def translate_thinking_display(
     if chinese_count >= max(2, latin_count // 4):
         return {"code": "200", "msg": "ok", "data": {"text": text}}
 
+    runtime_config = resolve_api_runtime_config(db, user_id)
+    if not runtime_config.api_key:
+        return {"code": "400", "msg": "请先在密钥管理配置模型服务 API Key", "data": None}
+
     messages = [
         {
             "role": "system",
@@ -1342,13 +1614,13 @@ async def translate_thinking_display(
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, read=25.0)) as client:
             response = await client.post(
-                f"{AI_BASE_URL}/v1/chat/completions",
+                runtime_config.chat_completions_url,
                 headers={
-                    "Authorization": f"Bearer {AI_API_KEY}",
+                    "Authorization": f"Bearer {runtime_config.api_key}",
                     "Content-Type": "application/json",
                 },
                 json={
-                    "model": AI_MODEL,
+                    "model": runtime_config.model,
                     "messages": messages,
                     "stream": False,
                     "temperature": 0.1,
@@ -1461,7 +1733,11 @@ def export_session(
 # ── AI 文档生成 ──
 
 @router.post("/generate-doc")
-async def generate_doc(request: Request):
+async def generate_doc(
+    request: Request,
+    user_id: int = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
     body = await request.json()
     topic = body.get("topic", "")
     format_type = body.get("format", "txt")
@@ -1481,13 +1757,17 @@ async def generate_doc(request: Request):
         {"role": "user", "content": f"请帮我整理以下内容并生成文档：\n{topic}"},
     ]
 
+    runtime_config = resolve_api_runtime_config(db, user_id)
+    if not runtime_config.api_key:
+        return {"code": "400", "msg": "请先在密钥管理配置模型服务 API Key", "data": None}
+
     full_content = ""
     try:
         async with httpx.AsyncClient(timeout=60.0) as client:
             resp = await client.post(
-                f"{AI_BASE_URL}/v1/chat/completions",
-                headers={"Authorization": f"Bearer {AI_API_KEY}", "Content-Type": "application/json"},
-                json={"model": AI_MODEL, "messages": messages, "stream": False},
+                runtime_config.chat_completions_url,
+                headers={"Authorization": f"Bearer {runtime_config.api_key}", "Content-Type": "application/json"},
+                json={"model": runtime_config.model, "messages": messages, "stream": False},
             )
             data = resp.json()
             full_content = data["choices"][0]["message"]["content"]

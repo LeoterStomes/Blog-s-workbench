@@ -11,26 +11,35 @@ TOOLS_SCHEMA = [
     {"type":"function","function":{"name":"search_articles","description":"Semantic search the entire knowledge base (blog articles + imported reference docs like PDFs). Returns relevant chunks with similarity scores. Use this for any knowledge lookup - one search covers everything.","parameters":{"type":"object","properties":{"query":{"type":"string","description":"Search query in natural language"},"limit":{"type":"integer","description":"Max results, default 5","default":5}},"required":["query"]}}},
     {"type":"function","function":{"name":"get_article","description":"Read an article by ID. Long content is returned in chunks; continue with next_offset until has_more is false when full text is required.","parameters":{"type":"object","properties":{"article_id":{"type":"string","description":"Article ID (UUID)"},"offset":{"type":"integer","description":"Character offset for long content, default 0","default":0},"max_chars":{"type":"integer","description":"Maximum characters per chunk, default 12000, max 30000","default":12000}},"required":["article_id"]}}},
     {"type":"function","function":{"name":"list_articles","description":"List every blog article with stable pagination. Use this when the user asks for all articles or when search may miss items. Continue with next_offset until has_more is false. Admin users may include drafts; readers only receive published articles.","parameters":{"type":"object","properties":{"status":{"type":"string","description":"published, draft, or all; draft/all require admin","default":"published"},"offset":{"type":"integer","description":"Start offset, default 0","default":0},"limit":{"type":"integer","description":"Page size, default 50, max 100","default":50}},"required":[]}}},
-    {"type":"function","function":{"name":"submit_capability_draft","description":"Submit a Skill, Prompt, or MCP configuration as a draft for the admin to review in the capability library. Drafts are never enabled automatically; MCP drafts never execute commands.","parameters":{"type":"object","properties":{"kind":{"type":"string","enum":["skill","mcp","prompt"]},"name":{"type":"string","description":"Capability name"},"category":{"type":"string","description":"Category, optional"},"description":{"type":"string","description":"Short description"},"content":{"type":"string","description":"Full Skill or Prompt source; omit for MCP"},"config":{"type":"object","description":"Optional metadata; MCP server config with url or command"}},"required":["kind","name"]}}},
+    {"type":"function","function":{"name":"submit_capability_draft","description":"Submit a Skill, Prompt, or MCP configuration as a draft for the admin to review in the capability library. For Skill/Prompt, explicitly provide tool, trigger and linked-file mappings when applicable. Drafts are never enabled automatically; MCP drafts never execute commands.","parameters":{"type":"object","properties":{"kind":{"type":"string","enum":["skill","mcp","prompt"]},"name":{"type":"string","description":"Capability name"},"category":{"type":"string","description":"Canonical category such as 内容创作, 研究与检索, 生成与交付, 助手与运营, 系统规则, 写作规范, 站点知识 or 外部连接"},"description":{"type":"string","description":"Short description"},"content":{"type":"string","description":"Full Skill or Prompt source; omit for MCP"},"tools":{"type":"array","items":{"type":"string"},"description":"Explicit tool names used by this skill"},"triggers":{"type":"array","items":{"type":"string"},"description":"User phrases that should activate this skill"},"links":{"type":"array","items":{"type":"string"},"description":"Related skill or document links"},"config":{"type":"object","description":"Optional metadata; MCP server config with url or command"}},"required":["kind","name"]}}},
     {"type":"function","function":{"name":"get_categories","description":"List all blog categories with article counts","parameters":{"type":"object","properties":{}}}},
     {"type":"function","function":{"name":"recommend_articles","description":"Recommend related articles by category","parameters":{"type":"object","properties":{"article_id":{"type":"string","description":"Current article ID"},"limit":{"type":"integer","description":"Max results, default 3","default":3}},"required":["article_id"]}}},
-    {"type":"function","function":{"name":"search_web","description":"Web search via DuckDuckGo→Bing→SearXNG multi-engine fallback. No JS required, returns text results.","parameters":{"type":"object","properties":{"query":{"type":"string","description":"Search keyword in natural language, e.g. 'github trending projects this week'"}},"required":["query"]}}},
+    {"type":"function","function":{"name":"search_web","description":"Search the web with Baidu AI Search when configured, then SearXNG and DuckDuckGo fallback. No JavaScript execution; returns text results.","parameters":{"type":"object","properties":{"query":{"type":"string","description":"Search keyword in natural language, e.g. 'github trending projects this week'"},"engine":{"type":"string","enum":["auto","baidu","searxng","duckduckgo"],"description":"Search provider; default auto tries the configured fallback chain.","default":"auto"}},"required":["query"]}}},
     {"type":"function","function":{"name":"read_url","description":"Read any webpage URL and return text content","parameters":{"type":"object","properties":{"url":{"type":"string","description":"Full URL to read"}},"required":["url"]}}},
+    {"type":"function","function":{"name":"web_fetch","description":"Read one public HTTP/HTTPS URL without executing JavaScript. Automatically returns parsed JSON, readable HTML text plus metadata and links, plain text, or a dedicated link list. Use this for JSON APIs, RSS/XML-adjacent pages, article pages, and public documentation. It is read-only, never sends cookies or credentials, follows public redirects, and blocks private or loopback addresses.","parameters":{"type":"object","properties":{"url":{"type":"string","description":"Full public HTTP or HTTPS URL"},"response_mode":{"type":"string","enum":["auto","html","text","json","links"],"description":"auto detects content type; json requires and parses JSON; html extracts readable article text and links; links returns page links only; text returns plain decoded text."},"max_chars":{"type":"integer","description":"Maximum returned text or JSON characters, 1000-60000, default 30000","default":30000}},"required":["url"]}}},
+    {"type":"function","function":{"name":"news_research","description":"Research current news through multiple search providers, fetch candidate sources, cluster reports about the same event, calculate a deterministic 0-100 hotness score, and label evidence as official_confirmed, corroborated, single_source, needs_browser, or inaccessible. Use for recent/hot topics, current-affairs briefs, and source-backed daily research. The result is structured evidence for the assistant to synthesize; it is not a platform trending-rank snapshot.","parameters":{"type":"object","properties":{"topic":{"type":"string","description":"News topic or question in natural language"},"hours":{"type":"integer","description":"Recency window in hours, default 24, max 744","default":24},"limit":{"type":"integer","description":"Maximum clustered events to return, default 8, max 12","default":8},"render_dynamic":{"type":"boolean","description":"Try Chrome or Edge headless rendering for public pages that return a JavaScript shell. No cookies or logged-in profile are used.","default":True}},"required":["topic"]}}},
     {"type":"function","function":{"name":"get_recent_articles","description":"Get the most recent published articles","parameters":{"type":"object","properties":{"limit":{"type":"integer","description":"Max results, default 5","default":5}}}}},
+    {"type":"function","function":{"name":"list_notes","description":"List the current user's private Workbench notes, optionally filtered by a title, tag, or body query. Notes are never shared across accounts.","parameters":{"type":"object","properties":{"query":{"type":"string","description":"Optional title, tag, or body search text","default":""},"limit":{"type":"integer","description":"Maximum notes to return, default 20, max 50","default":20}},"required":[]}}},
+    {"type":"function","function":{"name":"get_note","description":"Read a private Workbench note as Markdown with stable note ID and revision. Long notes are returned in chunks; continue with offset until has_more is false.","parameters":{"type":"object","properties":{"note_id":{"type":"string","description":"Workbench note ID"},"offset":{"type":"integer","description":"Markdown character offset","default":0},"max_chars":{"type":"integer","description":"Maximum characters per chunk, default 20000, max 30000","default":20000}},"required":["note_id"]}}},
+    {"type":"function","function":{"name":"patch_note","description":"Modify the current user's private Workbench note with small reviewable operations. Read the full note first, including every get_note chunk until has_more=false, and supply that revision. For documents or multi-block content, prefer append_markdown or replace_block_markdown so headings, paragraphs, lists, code and tables become native note blocks instead of raw Markdown in one paragraph. Never rewrite the entire note implicitly.","parameters":{"type":"object","properties":{"note_id":{"type":"string","description":"Workbench note ID"},"expected_revision":{"type":"integer","description":"Revision returned by get_note"},"operations":{"type":"array","description":"Ordered note patch operations","items":{"type":"object","properties":{"op":{"type":"string","enum":["set_title","set_tags","add_section","set_section_title","append_block","append_markdown","replace_block","replace_block_markdown","delete_block"]},"title":{"type":"string"},"tags":{"type":"array","items":{"type":"string"}},"section_id":{"type":"string"},"block_id":{"type":"string"},"markdown":{"type":"string","description":"Markdown for append_markdown or replace_block_markdown. Use standard headings, lists, fenced code and pipe tables."},"section":{"type":"object","description":"Section object for add_section"},"block":{"type":"object","description":"Native block for append_block/replace_block. Use type plus required fields: heading(level,text), paragraph(text), list(style,items), code(language,code,filename), quote(text,source), callout(variant,title,text), table(columns,rows), image(url,alt,caption), divider."}},"required":["op"]}}},"required":["note_id","expected_revision","operations"]}}},
+    {"type":"function","function":{"name":"create_article_from_note","description":"Create an independent blog draft from one private note after transforming it into publication-ready HTML. This records the source note revision but never modifies or deletes the note. Admin only.","parameters":{"type":"object","properties":{"note_id":{"type":"string","description":"Source Workbench note ID"},"title":{"type":"string","description":"Blog article title"},"content":{"type":"string","description":"Complete publication-ready HTML article"},"summary":{"type":"string","description":"Article summary"},"tags":{"type":"string","description":"Comma-separated article tags"},"category_id":{"type":"integer","description":"Blog category ID, optional"},"cover_image":{"type":"string","description":"Cover image URL, optional"},"expected_note_revision":{"type":"integer","description":"Revision read from get_note; prevents generating from stale content"}},"required":["note_id","title","content"]}}},
     {"type":"function","function":{"name":"create_draft","description":"Create a draft blog article","parameters":{"type":"object","properties":{"title":{"type":"string","description":"Article title"},"content":{"type":"string","description":"Article content (HTML)"},"summary":{"type":"string","description":"Summary, optional"},"tags":{"type":"string","description":"Comma-separated tags"},"category_id":{"type":"integer","description":"Category ID, optional"},"cover_image":{"type":"string","description":"Cover image URL, optional"}},"required":["title","content"]}}},
     {"type":"function","function":{"name":"update_article","description":"Update an existing article/draft by ID. Change title/content/summary/tags/category/cover. Use get_article first to read current content, then edit it.","parameters":{"type":"object","properties":{"article_id":{"type":"string","description":"Article ID (UUID)"},"title":{"type":"string","description":"New title (optional)"},"content":{"type":"string","description":"New HTML content (optional)"},"summary":{"type":"string","description":"New summary (optional)"},"tags":{"type":"string","description":"New comma-separated tags (optional)"},"category_id":{"type":"integer","description":"New category ID (optional)"},"cover_image":{"type":"string","description":"New cover image URL (optional)"}},"required":["article_id"]}}},
     {"type":"function","function":{"name":"apply_humanized_article","description":"Apply a humanized prose rewrite to an article after deterministic fact checks. Preserve the original HTML structure, links, images, code, numbers, dates, quotations, and claims. If validation fails, nothing is written. Use this instead of update_article for Article Humanizer tasks.","parameters":{"type":"object","properties":{"article_id":{"type":"string","description":"Article ID (UUID)"},"content":{"type":"string","description":"Complete rewritten HTML content"},"change_summary":{"type":"string","description":"Short summary of prose changes"}},"required":["article_id","content"]}}},
     {"type":"function","function":{"name":"list_drafts","description":"List draft articles (status=draft). Use to find the ID of a draft so you can edit or publish it.","parameters":{"type":"object","properties":{"limit":{"type":"integer","description":"Max results, default 10","default":10}}}}},
     {"type":"function","function":{"name":"set_status","description":"Publish (status=1) or unpublish/draft (status=0) an article by ID.","parameters":{"type":"object","properties":{"article_id":{"type":"string","description":"Article ID (UUID)"},"status":{"type":"integer","description":"1=publish, 0=unpublish"}},"required":["article_id","status"]}}},
     {"type":"function","function":{"name":"delete_article","description":"Delete an article/draft by ID.","parameters":{"type":"object","properties":{"article_id":{"type":"string","description":"Article ID (UUID)"}},"required":["article_id"]}}},
-    {"type":"function","function":{"name":"make_mindmap","description":"Generate a mind map HTML file for embedding in blog articles. Returns a public URL and iframe code to insert into article content. Use this ONLY when writing/publishing articles, NOT for showing mind maps in chat.","parameters":{"type":"object","properties":{"markdown":{"type":"string","description":"Markdown outline for the mind map"}},"required":["markdown"]}}},
-    {"type":"function","function":{"name":"read_document","description":"Read PDF/DOC/DOCX document content from URL","parameters":{"type":"object","properties":{"url":{"type":"string","description":"Document URL"}},"required":["url"]}}},
+    {"type":"function","function":{"name":"make_mindmap","description":"Generate and publish an interactive mind map as an HTML artifact. Use this for both Workbench chat previews and article embedding. Returns a public URL plus iframe/embed code. Do not call the direct Markmap MCP tool in Workbench conversations.","parameters":{"type":"object","properties":{"markdown":{"type":"string","description":"Markdown outline for the mind map"}},"required":["markdown"]}}},
+    {"type":"function","function":{"name":"read_document","description":"Read PDF, DOCX, PPTX, XLS/XLSX/XLSM or text document content from URL. Long extracted text is chunked; continue with next_offset until has_more is false.","parameters":{"type":"object","properties":{"url":{"type":"string","description":"Document URL"},"offset":{"type":"integer","description":"Extracted text character offset","default":0},"max_chars":{"type":"integer","description":"Maximum characters to return, default 30000, max 30000","default":30000}},"required":["url"]}}},
     {"type":"function","function":{"name":"summarize_url","description":"Summarize a webpage URL using AI. Returns a concise Chinese summary","parameters":{"type":"object","properties":{"url":{"type":"string","description":"Webpage URL to summarize"}},"required":["url"]}}},
     {"type":"function","function":{"name":"summarize_text","description":"Summarize text content using AI. Returns a concise Chinese summary","parameters":{"type":"object","properties":{"content":{"type":"string","description":"Text to summarize"},"max_length":{"type":"integer","description":"Max summary length, default 300","default":300}},"required":["content"]}}},
-    {"type":"function","function":{"name":"export_file","description":"Export content as PDF/DOCX/TXT file. Returns download URL","parameters":{"type":"object","properties":{"title":{"type":"string","description":"Document title"},"content":{"type":"string","description":"Content to export (HTML or plain text)"},"format":{"type":"string","description":"File format: pdf / docx / txt","default":"pdf"}},"required":["title","content"]}}},
+    {"type":"function","function":{"name":"export_file","description":"Export editable content as PDF/DOCX/TXT. DOCX supports classic, editorial, and brief native Word templates. Returns a download URL.","parameters":{"type":"object","properties":{"title":{"type":"string","description":"Document title"},"content":{"type":"string","description":"Content to export (HTML or plain text)"},"format":{"type":"string","description":"File format: pdf / docx / txt","default":"pdf"},"template":{"type":"string","enum":["classic","editorial","brief"],"description":"DOCX delivery template. Use classic for formal documents, editorial for articles, brief for compact reports.","default":"classic"}},"required":["title","content"]}}},
     {"type":"function","function":{"name":"generate_presentation","description":"Generate a professional PowerPoint presentation. Provide JSON with title, theme (dark/tech/warm), and slides. Each content slide can have title, bullets, image_url (for embedding pictures), code, and speaker notes. Use extract_images to get real project images from web pages.","parameters":{"type":"object","properties":{"script_json":{"type":"string","description":"JSON: {title, theme, slides: [{type, title, subtitle, bullets, image_url, code, notes}]}"}},"required":["script_json"]}}},
     {"type":"function","function":{"name":"extract_images","description":"Visit a webpage and extract all image URLs from it. Returns up to 10 image URLs with descriptions. Useful for getting real project logos, screenshots, and article images for PPTs.","parameters":{"type":"object","properties":{"url":{"type":"string","description":"Full webpage URL to extract images from"}},"required":["url"]}}},
     {"type":"function","function":{"name":"generate_weekly_video","description":"Generate a video from PPT slides + voiceover. First creates a PPT, then converts each slide to a video frame with TTS narration from speaker notes. Returns download URL for the MP4 video.","parameters":{"type":"object","properties":{"script_json":{"type":"string","description":"JSON: {title, theme, slides: [{type, title, subtitle, bullets, notes}]}. Same format as generate_presentation but notes field is used for TTS voiceover."}},"required":["script_json"]}}},
+    {"type":"function","function":{"name":"request_local_file_access","description":"Ask the user for read-only access to a local file or folder when the user references a local path that is not already authorized. This tool does not read the file. The UI lets the user allow only this task, allow permanently, or reject. After approval, use list_local_files/read_local_file.","parameters":{"type":"object","properties":{"path":{"type":"string","description":"Absolute Windows, macOS or Linux file/directory path mentioned by the user; directories are preferred."},"reason":{"type":"string","description":"Short explanation of why local access is needed."}},"required":["path"]}}},
+    {"type":"function","function":{"name":"list_local_files","description":"List files in a directory explicitly authorized by the user for this task. Use absolute paths returned by this tool; recursive scanning is limited in depth and count.","parameters":{"type":"object","properties":{"path":{"type":"string","description":"Absolute directory path. Leave empty only when exactly one authorized root is available."},"recursive":{"type":"boolean","description":"Whether to scan subdirectories, default false"},"query":{"type":"string","description":"Optional case-insensitive filename filter"},"limit":{"type":"integer","description":"Maximum entries, default 200, max 500"}}}}},
+    {"type":"function","function":{"name":"read_local_file","description":"Read a file inside a user-authorized directory. Supports text/code, PDF, DOCX, PPTX, XLS, XLSX and XLSM. DOCX/Excel are returned as structured Markdown; Excel output preserves sheet names, cell addresses, formulas, cached values and merged ranges. Use offset/next_offset until has_more is false for long content. This tool is read-only.","parameters":{"type":"object","properties":{"path":{"type":"string","description":"Absolute file path returned by list_local_files"},"offset":{"type":"integer","description":"Character offset, default 0"},"max_chars":{"type":"integer","description":"Maximum characters to return, default 20000, max 30000"}},"required":["path"]}}},
 ]
 
 AGENT_MODES = {"readonly", "plan", "execute"}
@@ -43,12 +52,19 @@ READ_ONLY_TOOLS = {
     "recommend_articles",
     "search_web",
     "read_url",
+    "web_fetch",
+    "news_research",
     "get_recent_articles",
+    "list_notes",
+    "get_note",
     "list_drafts",
     "read_document",
     "summarize_url",
     "summarize_text",
     "extract_images",
+    "request_local_file_access",
+    "list_local_files",
+    "read_local_file",
 }
 
 
@@ -90,17 +106,169 @@ def agent_mode_instruction(mode: str) -> str:
         "关键变更以及如何验证。"
     )
 
-async def execute_tool(name: str, args: dict, db: Session, user_id: int | None = None) -> str:
+async def execute_tool(
+    name: str,
+    args: dict,
+    db: Session,
+    user_id: int | None = None,
+    file_roots: list[str] | None = None,
+    progress_callback=None,
+) -> str:
     if name == "use_skill": return _use_skill(args.get("skill_name",""), db, user_id)
-    elif name == "search_articles": return _search_articles(db, args.get("query",""), args.get("limit",5))
+    elif name == "search_articles": return await _search_articles_async(db, args.get("query",""), args.get("limit",5))
     elif name == "get_article": return _get_article(db, args.get("article_id",""), args.get("offset",0), args.get("max_chars",12000))
     elif name == "list_articles": return _list_articles(db, args, user_id)
     elif name == "submit_capability_draft": return _submit_capability_draft(db, args, user_id)
     elif name == "get_categories": return _get_categories(db)
     elif name == "recommend_articles": return _recommend_articles(db, args.get("article_id",""), args.get("limit",3))
-    elif name == "search_web": return await _search_web(args.get("query",""))
+    elif name == "search_web": return await _search_web(args.get("query",""), args.get("engine","auto"))
     elif name == "read_url": return await _read_url(args.get("url",""))
+    elif name == "web_fetch":
+        from .web_fetch_service import fetch_web
+        try:
+            return json.dumps(
+                await fetch_web(
+                    str(args.get("url") or ""),
+                    response_mode=str(args.get("response_mode") or "auto"),
+                    max_chars=args.get("max_chars", 30000),
+                ),
+                ensure_ascii=False,
+            )
+        except Exception as exc:
+            return json.dumps({"error": str(exc)}, ensure_ascii=False)
+    elif name == "news_research":
+        from .news_research_service import research_news
+        try:
+            return json.dumps(
+                await research_news(
+                    str(args.get("topic") or ""),
+                    hours=args.get("hours", 24),
+                    limit=args.get("limit", 8),
+                    render_dynamic=bool(args.get("render_dynamic", True)),
+                    user_id=user_id,
+                    on_progress=progress_callback,
+                ),
+                ensure_ascii=False,
+            )
+        except Exception as exc:
+            return json.dumps({"error": str(exc)}, ensure_ascii=False)
     elif name == "get_recent_articles": return _get_recent(db, args.get("limit",5))
+    elif name == "list_notes":
+        if user_id is None:
+            return json.dumps({"error": "需要登录后读取笔记"}, ensure_ascii=False)
+        from services.note_service import list_notes
+        return json.dumps(
+            list_notes(
+                db,
+                user_id,
+                query=str(args.get("query") or ""),
+                limit=args.get("limit", 20),
+            ),
+            ensure_ascii=False,
+        )
+    elif name == "get_note":
+        if user_id is None:
+            return json.dumps({"error": "需要登录后读取笔记"}, ensure_ascii=False)
+        from services.note_service import NoteNotFoundError, get_note
+        try:
+            note = get_note(db, user_id, str(args.get("note_id") or ""))
+        except NoteNotFoundError as exc:
+            return json.dumps({"error": str(exc)}, ensure_ascii=False)
+        markdown = note.get("markdown", "")
+        try:
+            offset = max(int(args.get("offset", 0)), 0)
+        except (TypeError, ValueError):
+            offset = 0
+        try:
+            max_chars = min(max(int(args.get("max_chars", 20000)), 1000), 30000)
+        except (TypeError, ValueError):
+            max_chars = 20000
+        chunk = markdown[offset:offset + max_chars]
+        structure = [
+            {
+                "id": section.get("id", ""),
+                "title": section.get("title", ""),
+                "blocks": [
+                    {
+                        "id": block.get("id", ""),
+                        "type": block.get("type", ""),
+                        "preview": str(
+                            block.get("text")
+                            or block.get("title")
+                            or block.get("filename")
+                            or block.get("code")
+                            or ""
+                        )[:160],
+                    }
+                    for block in section.get("blocks", [])
+                ],
+            }
+            for section in note.get("content", {}).get("sections", [])
+        ]
+        return json.dumps({
+            "id": note["id"],
+            "title": note["title"],
+            "template_id": note["template_id"],
+            "tags": note["tags"],
+            "revision": note["revision"],
+            "updated_at": note["updated_at"],
+            "markdown": chunk,
+            "structure": structure,
+            "offset": offset,
+            "next_offset": offset + len(chunk),
+            "total_chars": len(markdown),
+            "has_more": offset + len(chunk) < len(markdown),
+            "complete": offset + len(chunk) >= len(markdown),
+            "read_instruction": (
+                f"Content is incomplete. Call get_note again with offset={offset + len(chunk)} until has_more is false."
+                if offset + len(chunk) < len(markdown)
+                else "Complete note content has been read. Use this revision when patching."
+            ),
+        }, ensure_ascii=False)
+    elif name == "patch_note":
+        if user_id is None:
+            return json.dumps({"error": "需要登录后修改笔记"}, ensure_ascii=False)
+        from services.note_service import NoteConflictError, NoteNotFoundError, patch_note
+        try:
+            result = patch_note(
+                db,
+                user_id,
+                str(args.get("note_id") or ""),
+                expected_revision=args.get("expected_revision"),
+                operations=args.get("operations") or [],
+            )
+            return json.dumps({
+                "note_id": result["id"],
+                "title": result["title"],
+                "revision": result["revision"],
+                "updated_at": result["updated_at"],
+            }, ensure_ascii=False)
+        except (NoteNotFoundError, NoteConflictError, ValueError, TypeError) as exc:
+            return json.dumps({"error": str(exc)}, ensure_ascii=False)
+    elif name == "create_article_from_note":
+        if user_id is None:
+            return json.dumps({"error": "需要登录后生成文章"}, ensure_ascii=False)
+        from services.note_service import (
+            NoteConflictError,
+            NoteNotFoundError,
+            create_article_from_note,
+        )
+        try:
+            result = create_article_from_note(
+                db,
+                user_id,
+                note_id=str(args.get("note_id") or ""),
+                title=str(args.get("title") or ""),
+                content=str(args.get("content") or ""),
+                summary=str(args.get("summary") or ""),
+                tags=str(args.get("tags") or ""),
+                category_id=args.get("category_id"),
+                cover_image=args.get("cover_image"),
+                expected_note_revision=args.get("expected_note_revision"),
+            )
+            return json.dumps(result, ensure_ascii=False)
+        except (NoteNotFoundError, NoteConflictError, PermissionError, ValueError) as exc:
+            return json.dumps({"error": str(exc)}, ensure_ascii=False)
     elif name == "create_draft": return _create_draft(db, args)
     elif name == "update_article": return _update_article(db, args)
     elif name == "apply_humanized_article":
@@ -114,7 +282,7 @@ async def execute_tool(name: str, args: dict, db: Session, user_id: int | None =
     elif name == "list_drafts": return _list_drafts(db, args.get("limit", 10))
     elif name == "set_status": return _set_status(db, args)
     elif name == "delete_article": return _delete_article(db, args.get("article_id",""))
-    elif name == "read_document": return await _read_document(args.get("url",""))
+    elif name == "read_document": return await _read_document(args.get("url",""), args.get("offset", 0), args.get("max_chars", 30000))
     elif name == "summarize_url": return await _summarize_url(args.get("url",""))
     elif name == "summarize_text": return await _summarize_text(args.get("content",""), args.get("max_length",300))
     elif name == "export_file": return _export_file(args)
@@ -122,6 +290,36 @@ async def execute_tool(name: str, args: dict, db: Session, user_id: int | None =
     elif name == "generate_presentation": return await _generate_ppt(args.get("script_json",""))
     elif name == "extract_images": return await _extract_images(args.get("url",""))
     elif name == "generate_weekly_video": return await _generate_video(args.get("script_json",""))
+    elif name == "request_local_file_access":
+        from services.local_file_grant_service import LocalFileGrantError, resolve_local_access_scope
+        try:
+            scope = resolve_local_access_scope(str(args.get("path") or ""))
+            return json.dumps({
+                "access_requested": True,
+                "scope": scope,
+                "reason": str(args.get("reason") or "")[:500],
+            }, ensure_ascii=False)
+        except LocalFileGrantError as exc:
+            return json.dumps({"error": str(exc)}, ensure_ascii=False)
+    elif name == "list_local_files":
+        from .local_file_service import list_authorized_files, local_file_tool_result
+        return local_file_tool_result(
+            list_authorized_files,
+            file_roots or [],
+            str(args.get("path") or ""),
+            recursive=bool(args.get("recursive")),
+            query=str(args.get("query") or ""),
+            limit=args.get("limit", 200),
+        )
+    elif name == "read_local_file":
+        from .local_file_service import read_authorized_file, local_file_tool_result
+        return local_file_tool_result(
+            read_authorized_file,
+            file_roots or [],
+            str(args.get("path") or ""),
+            offset=args.get("offset", 0),
+            max_chars=args.get("max_chars", 20000),
+        )
     return json.dumps({"error":f"Unknown tool: {name}"}, ensure_ascii=False)
 
 # --- implementations ---
@@ -131,6 +329,20 @@ def _use_skill(skill_name: str, db: Session | None = None, user_id: int | None =
     if not skill_name or not skill_name.strip():
         return json.dumps({"error": "需要提供技能名称"}, ensure_ascii=False)
     from services.prompt_builder import get_skill_body, get_skill_catalog, build_skill_index
+    if db is not None and user_id is not None:
+        from services.capability_override_service import effective_skill_body
+        key = skill_name.strip().lower()
+        stem = next(
+            (
+                skill["stem"]
+                for skill in get_skill_catalog()
+                if key in {skill["stem"].lower(), skill["name"].lower()}
+            ),
+            key,
+        )
+        override = effective_skill_body(db, user_id, stem)
+        if override:
+            return override
     if db is not None and user_id is not None:
         from services.asset_service import is_capability_enabled
         key = skill_name.strip().lower()
@@ -155,45 +367,39 @@ def _use_skill(skill_name: str, db: Session | None = None, user_id: int | None =
         return json.dumps({"error": f"未找到技能 '{skill_name}'", "available_skills": build_skill_index()}, ensure_ascii=False)
     return json.dumps({"skill": skill_name, "content": body}, ensure_ascii=False)
 
-def _search_articles(db, query, limit=5):
-    """全库语义搜索（博客文章 + 外部文档）+ LIKE 降级"""
-    if not query: return json.dumps({"error":"Need keyword"}, ensure_ascii=False)
-    limit = min(max(limit,1),10)
+def _rag_search_articles(query, limit):
+    from services.rag_service import search_all as rag_search
+    return rag_search(query, limit)
 
-    # 尝试 RAG 语义搜索（全库：博客 + 外部文档）
-    try:
-        from services.rag_service import search_all as rag_search
-        results = rag_search(query, limit)
-        if results:
-            articles = []
-            docs = []
-            for r in results:
-                if "article_id" in r and r["article_id"]:
-                    a = db.query(KnowledgeArticle).filter(KnowledgeArticle.id == r["article_id"]).first()
-                    if a:
-                        d = _a2d(a)
-                        d["score"] = r.get("score", 0)
-                        d["chunk_text"] = r.get("chunk_text", "")
-                        d["source_type"] = "article"
-                        articles.append(d)
-                elif "filename" in r and r["filename"]:
-                    docs.append({
-                        "filename": r["filename"],
-                        "chunk_text": r.get("chunk_text", ""),
-                        "score": r.get("score", 0),
-                        "source_type": "reference_doc",
-                    })
-            if articles or docs:
-                return json.dumps({
-                    "count": len(articles) + len(docs),
-                    "articles": articles,
-                    "reference_docs": docs,
-                    "search_type": "semantic",
-                }, ensure_ascii=False)
-    except Exception:
-        pass  # RAG 不可用时降级
 
-    # 语义检索不可用时仍要覆盖分类、正文和标签，避免“有文章却搜不到”。
+def _format_article_search(db, query, limit, results):
+    if results:
+        articles = []
+        docs = []
+        for r in results:
+            if "article_id" in r and r["article_id"]:
+                a = db.query(KnowledgeArticle).filter(KnowledgeArticle.id == r["article_id"]).first()
+                if a:
+                    d = _a2d(a)
+                    d["score"] = r.get("score", 0)
+                    d["chunk_text"] = r.get("chunk_text", "")
+                    d["source_type"] = "article"
+                    articles.append(d)
+            elif "filename" in r and r["filename"]:
+                docs.append({
+                    "filename": r["filename"],
+                    "chunk_text": r.get("chunk_text", ""),
+                    "score": r.get("score", 0),
+                    "source_type": "reference_doc",
+                })
+        if articles or docs:
+            return json.dumps({
+                "count": len(articles) + len(docs),
+                "articles": articles,
+                "reference_docs": docs,
+                "search_type": "semantic",
+            }, ensure_ascii=False)
+
     kw = f"%{query.strip()}%"
     arts = (
         db.query(KnowledgeArticle)
@@ -219,6 +425,28 @@ def _search_articles(db, query, limit=5):
         "search_type": "keyword_fallback",
         "note": "Semantic index was unavailable; results use category/content keyword matching.",
     }, ensure_ascii=False)
+
+
+def _search_articles(db, query, limit=5):
+    """Synchronous compatibility wrapper used by tests and legacy callers."""
+    if not query: return json.dumps({"error":"Need keyword"}, ensure_ascii=False)
+    limit = min(max(limit,1),10)
+    try:
+        results = _rag_search_articles(query, limit)
+    except Exception:
+        results = []
+    return _format_article_search(db, query, limit, results)
+
+
+async def _search_articles_async(db, query, limit=5):
+    if not query: return json.dumps({"error":"Need keyword"}, ensure_ascii=False)
+    limit = min(max(limit,1),10)
+    try:
+        import asyncio
+        results = await asyncio.to_thread(_rag_search_articles, query, limit)
+    except Exception:
+        results = []
+    return _format_article_search(db, query, limit, results)
 
 def _get_article(db, aid, offset=0, max_chars=12000):
     if not aid: return json.dumps({"error":"Need ID"}, ensure_ascii=False)
@@ -280,6 +508,29 @@ def _list_articles(db, args, user_id=None):
     }, ensure_ascii=False)
 
 
+def _mapping_values(value) -> list[str]:
+    if value is None:
+        return []
+    values = value if isinstance(value, (list, tuple, set)) else re.split(
+        r"[\n,，、/]+",
+        str(value),
+    )
+    result = []
+    for item in values:
+        cleaned = re.sub(r"^[-*]\s+", "", str(item)).strip().strip("`").strip()
+        if cleaned and cleaned not in result:
+            result.append(cleaned)
+    return result
+
+
+def _suggested_tools_from_content(content: str) -> list[str]:
+    from services.capability_document import suggest_tool_mappings
+    return suggest_tool_mappings(
+        content,
+        [tool["function"]["name"] for tool in TOOLS_SCHEMA],
+    )
+
+
 def _submit_capability_draft(db, args, user_id=None):
     if user_id is None:
         return json.dumps({"error": "需要登录后才能提交能力草稿"}, ensure_ascii=False)
@@ -289,7 +540,11 @@ def _submit_capability_draft(db, args, user_id=None):
         return json.dumps({"error": "kind 必须为 skill/mcp/prompt，且 name 不能为空"}, ensure_ascii=False)
 
     from models import CapabilityAsset, User
-    from services.capability_document import parse_capability_document
+    from services.capability_document import (
+        merge_capability_metadata,
+        normalize_capability_category,
+        parse_capability_document,
+    )
 
     user = db.query(User).filter(User.id == user_id).first()
     if not user or user.user_type != 2:
@@ -313,26 +568,47 @@ def _submit_capability_draft(db, args, user_id=None):
     content = str(args.get("content") or "").strip()
     config = args.get("config") if isinstance(args.get("config"), dict) else {}
     description = str(args.get("description") or "").strip()
-    category = str(args.get("category") or "自定义").strip() or "自定义"
+    category = normalize_capability_category(args.get("category") or "自定义")
+    explicit_tools = _mapping_values(args.get("tools"))
+    explicit_triggers = _mapping_values(args.get("triggers"))
+    explicit_links = _mapping_values(args.get("links"))
+    suggested_tools = []
 
     if kind in {"skill", "prompt"} and not content:
         return json.dumps({"error": f"{kind} 草稿必须提供 content"}, ensure_ascii=False)
     if kind in {"prompt", "skill"}:
         parsed = parse_capability_document(content, kind, name)
+        raw_content = content
         content = parsed["body"]
+        existing_metadata = (
+            config.get("metadata")
+            if isinstance(config.get("metadata"), dict)
+            else {}
+        )
+        config_metadata = merge_capability_metadata(
+            existing_metadata,
+            parsed["metadata"],
+            name,
+            parsed["name"],
+        )
         config.update({
-            "triggers": parsed["triggers"],
-            "tools": parsed["tools"],
-            "links": parsed["links"],
+            "triggers": explicit_triggers or parsed["triggers"],
+            "tools": explicit_tools or parsed["tools"],
+            "links": explicit_links or parsed["links"],
             "always": parsed["always"],
             "version": parsed["version"],
             "license": parsed["license"],
-            "metadata": parsed["metadata"],
+            "metadata": config_metadata,
             "source_format": "yaml" if parsed["has_frontmatter"] else "legacy",
         })
         description = description or parsed["description"]
-        if category == "自定义":
-            category = parsed["category"] or category
+        category = normalize_capability_category(
+            parsed["category"]
+            if category == "自定义"
+            else category
+        )
+        if not config["tools"]:
+            suggested_tools = _suggested_tools_from_content(raw_content)
     elif kind == "mcp":
         target = config.get("mcpServers", {}).get(name, config) if isinstance(config, dict) else {}
         if not target.get("url") and not target.get("command"):
@@ -353,14 +629,28 @@ def _submit_capability_draft(db, args, user_id=None):
     db.add(row)
     db.commit()
     db.refresh(row)
-    return json.dumps({
+    response = {
         "id": f"capability:{row.id}",
         "name": row.name,
         "kind": row.kind,
+        "category": category,
+        "aliases": parsed.get("aliases", []) if kind in {"skill", "prompt"} else [],
+        "tools": config.get("tools", []),
+        "triggers": config.get("triggers", []),
+        "links": config.get("links", []),
+        "suggested_tools": suggested_tools,
         "status": "pending_review",
         "enabled": False,
-        "note": "已保存为待确认草稿。请用户到能力资产库审核；不会自动启用或执行。",
-    }, ensure_ascii=False)
+        "note": "已保存为待确认草稿。请打开或刷新素材库的“能力库”查看；不会自动启用或执行。",
+    }
+    if kind in {"skill", "prompt"} and not (
+        config.get("tools") or config.get("triggers") or config.get("links")
+    ):
+        response["mapping_warning"] = (
+            "未配置工具、触发词或关联文档。请补充 YAML tools/triggers/links，"
+            "或审核 suggested_tools 后在能力库中确认映射。"
+        )
+    return json.dumps(response, ensure_ascii=False)
 
 def _get_categories(db):
     cats = db.query(KnowledgeCategory).all()
@@ -527,14 +817,15 @@ async def _read_url(url):
     except Exception as e: return json.dumps({"error":str(e)}, ensure_ascii=False)
     return json.dumps({"error":"Failed"}, ensure_ascii=False)
 
-async def _read_document(url):
+async def _read_document(url, offset=0, max_chars=30000):
     if not url: return json.dumps({"error":"Need URL"}, ensure_ascii=False)
     try:
         async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as c:
             r = await c.get(url, headers={"User-Agent":"Mozilla/5.0"})
             if r.status_code!=200: return json.dumps({"error":f"HTTP {r.status_code}"}, ensure_ascii=False)
             content, ct = r.content, r.headers.get("content-type","").lower()
-        ul = url.lower(); text = ""
+        from urllib.parse import urlsplit
+        ul = urlsplit(url).path.lower(); text = ""
         if "pdf" in ct or ul.endswith(".pdf"):
             try:
                 from PyPDF2 import PdfReader; import io
@@ -543,9 +834,20 @@ async def _read_document(url):
             except Exception as e: return json.dumps({"error":f"PDF: {e}"}, ensure_ascii=False)
         elif "docx" in ct or "word" in ct or ul.endswith(".docx"):
             try:
-                from docx import Document; import io
-                text = "\n".join(p.text for p in Document(io.BytesIO(content)).paragraphs if p.text.strip())
+                import io
+                from services.local_file_service import docx_bytes_to_markdown
+                text = docx_bytes_to_markdown(io.BytesIO(content))
             except Exception as e: return json.dumps({"error":f"DOCX: {e}"}, ensure_ascii=False)
+        elif (
+            "spreadsheet" in ct
+            or "excel" in ct
+            or ("officedocument" in ct and "sheet" in ct)
+            or ul.endswith((".xlsx", ".xlsm", ".xltx", ".xltm", ".xls"))
+        ):
+            try:
+                from services.spreadsheet_service import spreadsheet_bytes_to_markdown
+                text = spreadsheet_bytes_to_markdown(content, ul)
+            except Exception as e: return json.dumps({"error":f"EXCEL: {e}"}, ensure_ascii=False)
         elif "pptx" in ct or "presentation" in ct or ul.endswith(".pptx"):
             try:
                 from pptx import Presentation; import io
@@ -566,9 +868,46 @@ async def _read_document(url):
             t = re.sub(r'<style[^>]*>.*?</style>','',t,flags=re.DOTALL)
             t = re.sub(r'<[^>]+>',' ',t); text = re.sub(r'\s+',' ',t).strip()
         if not text.strip(): return json.dumps({"error":"No text extracted"}, ensure_ascii=False)
-        if len(text)>3000: text = text[:8000]+"...(truncated)"
-        return json.dumps({"url":url,"type":ct or "unknown","content":text}, ensure_ascii=False)
+        start = max(int(offset or 0), 0)
+        limit = min(max(int(max_chars or 30000), 1000), 30000)
+        end = min(len(text), start + limit)
+        return json.dumps({
+            "url": url,
+            "type": ct or "unknown",
+            "content": text[start:end],
+            "offset": start,
+            "next_offset": end if end < len(text) else None,
+            "total_chars": len(text),
+            "has_more": end < len(text),
+            "truncated": end < len(text),
+        }, ensure_ascii=False)
     except Exception as e: return json.dumps({"error":str(e)}, ensure_ascii=False)
+
+MINDMAP_EMBED_STYLES = """<style id="workbench-mindmap-styles">
+body {
+  margin: 0 !important;
+  overflow: hidden !important;
+  background: #fff !important;
+  color: #1e293b !important;
+}
+body .markmap-node text { fill: #334155 !important; }
+body .markmap-link { stroke: #94a3b8 !important; }
+svg#mindmap, svg.markmap { background: #fff !important; }
+.markmap-toolbar,
+.mm-toolbar,
+.mm-export-toolbar {
+  display: none !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+</style>"""
+
+
+def _inject_mindmap_embed_styles(html: str) -> str:
+    if "</head>" in html:
+        return html.replace("</head>", MINDMAP_EMBED_STYLES + "</head>", 1)
+    return MINDMAP_EMBED_STYLES + html
+
 
 def _make_mindmap(markdown: str) -> str:
     """生成脑图 HTML 并复制到 /uploads/export/，返回公开 URL"""
@@ -601,8 +940,7 @@ def _make_mindmap(markdown: str) -> str:
         # 注入浅色主题 CSS，覆盖 markmap 默认暗色背景
         with open(dst, "r", encoding="utf-8") as f:
             html = f.read()
-        light_css = "<style>body{background:#fff!important;color:#1e293b!important}body .markmap-node text{fill:#334155!important}body .markmap-link{stroke:#94a3b8!important}svg{background:#fff!important}</style>"
-        html = html.replace("</head>", light_css + "</head>", 1)
+        html = _inject_mindmap_embed_styles(html)
         with open(dst, "w", encoding="utf-8") as f:
             f.write(html)
         url = f"/uploads/export/{filename}"
@@ -647,12 +985,19 @@ def _export_file(args: dict) -> str:
     title = args.get("title", "Untitled")
     content = args.get("content", "")
     fmt = args.get("format", "pdf").lower()
+    template = str(args.get("template") or "classic").lower()
     try:
-        if fmt == "docx": r = export_docx(title, content)
+        if fmt == "docx": r = export_docx(title, content, template)
         elif fmt == "txt": r = export_txt(title, content)
         elif fmt == "html": r = export_html(title, content)
         else: r = export_pdf(title, content)
-        return json.dumps({"title": title, "format": fmt, "url": r["url"], "filename": r["filename"]}, ensure_ascii=False)
+        return json.dumps({
+            "title": title,
+            "format": fmt,
+            "template": r.get("template", template) if fmt == "docx" else "",
+            "url": r["url"],
+            "filename": r["filename"],
+        }, ensure_ascii=False)
     except Exception as e:
         return json.dumps({"error": str(e)}, ensure_ascii=False)
 
@@ -675,10 +1020,11 @@ async def _summarize_text(content, max_length=300):
 async def _search_web(query, engine="auto"):
     if not query: return json.dumps({"query":query,"results":"No query"}, ensure_ascii=False)
     import asyncio as _asyncio
-    from config import BAIDU_API_KEY
-    # 多引擎故障转移：百度AI搜索 → DuckDuckGo(lite) → Bing → SearXNG
+    from services.runtime_api_config import current_api_runtime_config
+    baidu_api_key = current_api_runtime_config().baidu_api_key
+    # 多引擎故障转移：百度AI搜索 → SearXNG → DuckDuckGo(lite)
     engines = []
-    if BAIDU_API_KEY:
+    if baidu_api_key:
         engines.append(("baidu", "https://qianfan.baidubce.com/v2/ai_search/web_search", {
             "messages": [{"content": query, "role": "user"}],
             "search_recency_filter": "month",
@@ -698,7 +1044,7 @@ async def _search_web(query, engine="auto"):
         async with httpx.AsyncClient(timeout=8.0, follow_redirects=True) as c:
             # 百度 API 用 POST + JSON
             if eng_name == "baidu":
-                r = await c.post(eng_url, headers={**hdrs, "X-Appbuilder-Authorization": f"Bearer {BAIDU_API_KEY}"},
+                r = await c.post(eng_url, headers={**hdrs, "X-Appbuilder-Authorization": f"Bearer {baidu_api_key}"},
                                  json=eng_params)
             else:
                 r = await c.get(eng_url, params=eng_params, headers=hdrs)
@@ -737,7 +1083,7 @@ async def _search_web(query, engine="auto"):
                 except Exception:
                     pass
                 return None
-            # DuckDuckGo / Bing：提取文本
+            # DuckDuckGo：提取文本
             text = _extract_text(r.text)
             if text and len(text) > 50:
                 return json.dumps({"engine": eng_name, "query": query, "results": text[:1500]}, ensure_ascii=False)

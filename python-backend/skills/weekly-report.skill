@@ -11,11 +11,12 @@
 - `generate_presentation`
 - `search_web`
 - `read_url`
+- `web_fetch`
 - `extract_images`
 
 ## workflow
 1. **搜索热点**：用 search_web 搜索本周热点（中英文），至少搜 3 个不同关键词
-2. **深度阅读**：对每条重要新闻用 read_url 获取详情
+2. **深度阅读**：对每条重要新闻优先用 web_fetch 获取正文和元数据；如果来源是公开 JSON API，使用 response_mode=json
 3. **搜索配图**：对每条重要新闻用 search_web 搜索相关图片，找到图片 URL 后填入 image_url 字段。
    搜索词示例："DeepSeek logo site:img" 或直接搜 "DeepSeek 官方图片"
    图片 URL 必须以 http 开头，指向 .jpg/.png/.webp 等格式

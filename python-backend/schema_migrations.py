@@ -50,3 +50,16 @@ def migrate_music_ownership(engine):
             connection.execute(
                 text("CREATE INDEX ix_music_user_id ON music (user_id)")
             )
+
+
+def migrate_note_folders(engine):
+    """Add folder ownership to notes created before the folder feature."""
+    inspector = inspect(engine)
+    if "workbench_note" not in inspector.get_table_names():
+        return
+    columns = {column["name"] for column in inspector.get_columns("workbench_note")}
+    with engine.begin() as connection:
+        if "folder_id" not in columns:
+            connection.execute(
+                text("ALTER TABLE workbench_note ADD COLUMN folder_id BIGINT NULL")
+            )

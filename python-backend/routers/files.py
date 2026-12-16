@@ -77,7 +77,10 @@ async def upload_agent_file(
         kind = "image"
     elif mime_type.startswith("audio/"):
         kind = "audio"
-    elif ext in {".pdf", ".doc", ".docx", ".txt", ".md"}:
+    elif ext in {
+        ".pdf", ".doc", ".docx", ".txt", ".md",
+        ".xls", ".xlsx", ".xlsm", ".xltx", ".xltm", ".csv", ".tsv",
+    }:
         kind = "document"
     else:
         kind = "file"

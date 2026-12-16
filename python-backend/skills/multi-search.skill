@@ -1,6 +1,6 @@
 # Multi-Search Engine
 ## description
-多引擎联网搜索（Bing/DuckDuckGo/Sogou），结果附来源
+多引擎联网搜索（百度AI搜索/SearXNG/DuckDuckGo），结果附来源
 
 ## trigger
 搜索、查一下、搜索一下、搜、search、找资料、调研、对比搜索
@@ -8,15 +8,18 @@
 
 ## tools
 - `read_url`
+- `web_fetch`
+- `news_research`
 - `search_web`
 
 ## workflow
-1. 用 `search_web` 工具搜索，engine 参数可选 bing/duckduckgo/sogou，默认 auto 自动故障转移
-2. 如果多引擎结果互补，合并去重后呈现
-3. 每个结果附标题 + URL + 摘要
-4. 如果用户需要深入阅读某个结果，用 `read_url` 获取全文
+1. 如果是最近热门事件或需要比较传播范围，优先用 `news_research` 一次完成多查询、事件聚类与证据分层
+2. 普通搜索用 `search_web`，engine 可选 auto/baidu/searxng/duckduckgo，默认 auto 自动故障转移
+3. 如果多引擎结果互补，合并去重后呈现
+4. 每个结果附标题 + URL + 摘要
+5. 如果用户需要深入阅读某个结果，优先用 `web_fetch` 获取正文与页面元数据；明确是 JSON API 时使用 `response_mode=json`
 
 ## rules
-- 优先使用无需 API Key 的引擎（Bing/DuckDuckGo/Sogou）
+- 百度 AI 搜索需要配置 Key；未配置时使用无需 Key 的 SearXNG 和 DuckDuckGo
 - 结果标注搜索引擎来源
 - 无结果时尝试下一个引擎

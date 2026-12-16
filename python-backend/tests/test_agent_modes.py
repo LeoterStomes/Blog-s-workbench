@@ -17,6 +17,11 @@ class AgentModeTest(unittest.TestCase):
         self.assertIn("search_articles", names)
         self.assertIn("list_articles", names)
         self.assertIn("read_url", names)
+        self.assertIn("web_fetch", names)
+        self.assertIn("news_research", names)
+        self.assertIn("list_notes", names)
+        self.assertIn("get_note", names)
+        self.assertNotIn("create_article_from_note", names)
         self.assertNotIn("create_draft", names)
         self.assertNotIn("update_article", names)
         self.assertNotIn("set_status", names)
@@ -40,6 +45,15 @@ class AgentModeTest(unittest.TestCase):
         tools = filter_tools_by_mode(TOOLS_SCHEMA, "execute")
         self.assertEqual(len(tools), len(TOOLS_SCHEMA))
         self.assertIn("apply_humanized_article", {tool["function"]["name"] for tool in tools})
+        self.assertIn("create_article_from_note", {tool["function"]["name"] for tool in tools})
+
+    def test_search_tool_exposes_only_implemented_engines(self):
+        search_tool = next(
+            tool for tool in TOOLS_SCHEMA
+            if tool["function"]["name"] == "search_web"
+        )
+        engines = search_tool["function"]["parameters"]["properties"]["engine"]["enum"]
+        self.assertEqual(set(engines), {"auto", "baidu", "searxng", "duckduckgo"})
 
     def test_unknown_mode_fails_closed_to_readonly(self):
         self.assertEqual(normalize_agent_mode("unknown"), "readonly")

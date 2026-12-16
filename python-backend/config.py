@@ -45,8 +45,6 @@ JWT_EXPIRATION_HOURS = int(os.getenv("JWT_EXPIRATION_HOURS", "24"))
 # AI_BASE_URL: API 基础地址，默认 DeepSeek 官方地址
 # AI_MODEL: 使用的模型名称，默认 deepseek-chat
 AI_API_KEY = os.getenv("AI_API_KEY")
-if not AI_API_KEY:
-    raise RuntimeError("AI_API_KEY 环境变量未设置，请参考 .env.example 配置")
 AI_BASE_URL = os.getenv("AI_BASE_URL", "https://api.deepseek.com")
 AI_MODEL = os.getenv("AI_MODEL", "deepseek-chat")
 

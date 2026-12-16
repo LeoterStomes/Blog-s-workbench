@@ -1,6 +1,6 @@
 """Summarize URLs/text using DeepSeek API — 替代 brew summarize"""
 import re, json, httpx
-from config import AI_API_KEY, AI_BASE_URL, AI_MODEL
+from services.runtime_api_config import current_api_runtime_config
 
 
 async def summarize_url(url: str, max_length: int = 500) -> str:
@@ -27,12 +27,15 @@ async def summarize_url(url: str, max_length: int = 500) -> str:
 
     # 4. Call DeepSeek to summarize
     try:
+        runtime_config = current_api_runtime_config()
+        if not runtime_config.api_key:
+            return "请先在“密钥管理”中配置模型服务 API Key"
         async with httpx.AsyncClient(timeout=30.0) as c:
             resp = await c.post(
-                f"{AI_BASE_URL}/v1/chat/completions",
-                headers={"Authorization": f"Bearer {AI_API_KEY}", "Content-Type": "application/json"},
+                runtime_config.chat_completions_url,
+                headers={"Authorization": f"Bearer {runtime_config.api_key}", "Content-Type": "application/json"},
                 json={
-                    "model": AI_MODEL,
+                    "model": runtime_config.model,
                     "messages": [
                         {"role": "system", "content": f"你是一个摘要助手。用简体中文将以下内容总结为{max_length}字以内的摘要。保留关键信息、数据和观点。直接输出摘要，不要前缀。"},
                         {"role": "user", "content": text},
@@ -53,12 +56,15 @@ async def summarize_text(content: str, max_length: int = 300) -> str:
     """Summarize plain text using DeepSeek."""
     content = content[:4000]
     try:
+        runtime_config = current_api_runtime_config()
+        if not runtime_config.api_key:
+            return "请先在“密钥管理”中配置模型服务 API Key"
         async with httpx.AsyncClient(timeout=30.0) as c:
             resp = await c.post(
-                f"{AI_BASE_URL}/v1/chat/completions",
-                headers={"Authorization": f"Bearer {AI_API_KEY}", "Content-Type": "application/json"},
+                runtime_config.chat_completions_url,
+                headers={"Authorization": f"Bearer {runtime_config.api_key}", "Content-Type": "application/json"},
                 json={
-                    "model": AI_MODEL,
+                    "model": runtime_config.model,
                     "messages": [
                         {"role": "system", "content": f"用简体中文总结为{max_length}字以内摘要，保留关键信息。直接输出摘要。"},
                         {"role": "user", "content": content},

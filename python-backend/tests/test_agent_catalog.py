@@ -1,6 +1,7 @@
 import json
 import unittest
 from unittest.mock import patch
+from pathlib import Path
 
 from sqlalchemy import BigInteger, create_engine
 from sqlalchemy.ext.compiler import compiles
@@ -101,6 +102,14 @@ class AgentCatalogTest(unittest.TestCase):
         self.assertIn("apply_humanized_article", article_humanizer["tools"])
         self.assertIn("natural-voice", prompts)
         self.assertTrue(prompts["natural-voice"]["always"])
+
+    def test_search_skill_describes_implemented_search_providers(self):
+        skill_text = (
+            Path(__file__).resolve().parents[1] / "skills" / "multi-search.skill"
+        ).read_text(encoding="utf-8")
+        self.assertIn("SearXNG", skill_text)
+        self.assertIn("DuckDuckGo", skill_text)
+        self.assertNotIn("Sogou", skill_text)
 
 
 if __name__ == "__main__":

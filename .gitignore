@@ -82,6 +82,9 @@ python-backend/logs/
 ~*
 .#*
 
+# Local encryption key for account-level API credentials
+python-backend/.workbench-data/
+
 # Local reference archive
 /luanyujia-workbench-main.zip
 /reference-luanyujia/

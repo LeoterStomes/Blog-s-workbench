@@ -114,6 +114,7 @@ def build_system_prompt(
     match_text: str,
     inherited: dict | None = None,
     disabled_ids: set[str] | None = None,
+    prompt_overrides: dict[str, dict] | None = None,
 ) -> tuple[str, dict]:
     """组装 system prompt。
 
@@ -122,15 +123,20 @@ def build_system_prompt(
     返回 (prompt_text, {"prompts": set, "skills": set})；skills 恒为空（技能改为 use_skill 按需加载）
     """
     disabled_ids = disabled_ids or set()
+    prompt_overrides = prompt_overrides or {}
+    entries = []
+    for entry in _prompt_registry:
+        override = prompt_overrides.get(entry["name"])
+        entries.append({**entry, **override} if override else entry)
     matched_bodies = [
         entry["body"]
-        for entry in _prompt_registry
+        for entry in entries
         if entry["always"] and f"prompt:{entry['name']}" not in disabled_ids
     ]
     matched_prompts: set[str] = set()
 
     # prompts：命中即注入（体量小，不设上限）
-    for entry in _prompt_registry:
+    for entry in entries:
         if entry["always"]:
             continue
         if f"prompt:{entry['name']}" in disabled_ids:
@@ -144,7 +150,7 @@ def build_system_prompt(
     # 跟进消息无命中 → 继承上一轮 prompt 匹配（"继续"、"然后呢"等场景）
     if not matched_prompts and inherited:
         prev_prompts = set(inherited.get("prompts", set()))
-        for entry in _prompt_registry:
+        for entry in entries:
             if (
                 entry["name"] in prev_prompts
                 and not entry["always"]

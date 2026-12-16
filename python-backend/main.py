@@ -7,11 +7,12 @@ from rate_limit import RateLimitMiddleware
 from database import SessionLocal, engine, Base
 from models import *  # noqa — 确保所有模型注册到 Base
 Base.metadata.create_all(bind=engine)
-from schema_migrations import migrate_music_ownership
+from schema_migrations import migrate_music_ownership, migrate_note_folders
 migrate_music_ownership(engine)
+migrate_note_folders(engine)
 
 from services.visitor_service import stats as visitor_stats_func, ping as visitor_ping_func
-from routers import users, articles, categories, favorites, chat, files, announcements, music, projects, captcha, email, site_settings, comments, rag, api_manager, workbench
+from routers import users, user_api_keys, articles, categories, favorites, chat, files, announcements, music, projects, captcha, email, site_settings, comments, rag, api_manager, workbench, mcp_access, notes
 
 _ALLOWED_ORIGINS = os.getenv(
     "CORS_ORIGINS",
@@ -31,6 +32,7 @@ app.add_middleware(
 app.add_middleware(RateLimitMiddleware)
 
 app.include_router(users.router)
+app.include_router(user_api_keys.router)
 app.include_router(articles.router)
 app.include_router(categories.router)
 app.include_router(favorites.router)
@@ -46,6 +48,8 @@ app.include_router(comments.router)
 app.include_router(rag.router)
 app.include_router(api_manager.router)
 app.include_router(workbench.router)
+app.include_router(mcp_access.router)
+app.include_router(notes.router)
 
 uploads_dir = os.path.join(os.path.dirname(__file__), "uploads")
 os.makedirs(uploads_dir, exist_ok=True)
