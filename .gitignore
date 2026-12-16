@@ -99,11 +99,10 @@ desktop/.qa-userdata/
 #忽视指定 exe 文件
 /ffmpeg.exe
 
-#忽略指定 md 文件
+# 忽略本地代理与变更说明文件
 /AGENTS.md
 /CHANGELOG.md
 /CLAUDE.md
-/README.md
 
 #忽略所有批处理
 *.bat
